@@ -1,0 +1,15 @@
+\begin{tabular}{@{}lcccccccccc@{}}
+\toprule
+ & \multicolumn{2}{c}{0.6 req/s} & \multicolumn{2}{c}{1 req/s} & \multicolumn{2}{c}{1.4 req/s} & \multicolumn{2}{c}{1.8 req/s} & \multicolumn{2}{c}{2.4 req/s} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}\cmidrule(lr){10-11}
+Gate & good. & miss & good. & miss & good. & miss & good. & miss & good. & miss \\
+\midrule
+Admit all & 0.897 & 0.103 & 0.871 & 0.129 & 0.835 & 0.165 & 0.783 & 0.217 & 0.671 & 0.329 \\
+Absolute $\hat{y}$ & 0.838 & 0.047 & 0.819 & 0.053 & 0.797 & 0.064 & 0.771 & 0.080 & 0.720 & 0.099 \\
+Observed p95 & 0.184 & 0.067 & 0.104 & 0.091 & 0.033 & 0.087 & 0.018 & 0.101 & 0.012 & 0.121 \\
+Conformal, $\alpha{=}0.2$ & 0.847 & 0.059 & 0.822 & 0.066 & 0.789 & 0.082 & 0.718 & 0.104 & 0.630 & 0.147 \\
+Conformal, $\alpha{=}0.1$ & 0.813 & 0.029 & 0.790 & 0.038 & 0.746 & 0.056 & 0.691 & 0.077 & 0.608 & 0.099 \\
+Conformal, $\alpha{=}0.05$ & 0.770 & 0.016 & 0.700 & 0.030 & 0.656 & 0.043 & 0.632 & 0.049 & 0.568 & 0.051 \\
+Conformal bound, $\alpha{=}0.1$ & 0.656 & 0.008 & 0.648 & 0.014 & 0.598 & 0.020 & 0.586 & 0.026 & 0.521 & 0.036 \\
+\bottomrule
+\end{tabular}

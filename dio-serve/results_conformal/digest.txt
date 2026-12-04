@@ -1,0 +1,74 @@
+% dataset: runs, requests, MAPE, SLO(p50/p75/p90) ms
+% dual-T4 matched: 30 runs, 900 requests, MAPE 117%, 1631/3086/3318
+% dual-T4 x2 delay: 20 runs, 600 requests, MAPE 114%, 1817/3320/6221
+% T4+A30 mixed length: 15 runs, 600 requests, MAPE 38%, 1825/3599/7745
+steady 0.6 rank_only: goodput 0.995+-0.001 miss 0.005+-0.001 rej 0.000 p95 3707
+steady 0.6 absolute: goodput 0.994+-0.001 miss 0.005+-0.001 rej 0.001 p95 3697
+steady 0.6 strict: goodput 0.497+-0.212 miss 0.065+-0.032 rej 0.500 p95 5779
+steady 0.6 conformal a=0.2: goodput 0.994+-0.001 miss 0.005+-0.001 rej 0.000 p95 3708
+steady 0.6 conformal a=0.1: goodput 0.993+-0.002 miss 0.005+-0.001 rej 0.001 p95 3701
+steady 0.6 conformal a=0.05: goodput 0.992+-0.003 miss 0.006+-0.001 rej 0.003 p95 3702
+steady 0.6 conformal-bound a=0.1: goodput 0.854+-0.016 miss 0.003+-0.001 rej 0.143 p95 3431
+steady 1 rank_only: goodput 0.983+-0.001 miss 0.017+-0.001 rej 0.000 p95 4181
+steady 1 absolute: goodput 0.977+-0.002 miss 0.015+-0.001 rej 0.008 p95 4113
+steady 1 strict: goodput 0.164+-0.123 miss 0.090+-0.042 rej 0.833 p95 6076
+steady 1 conformal a=0.2: goodput 0.983+-0.001 miss 0.017+-0.001 rej 0.000 p95 4181
+steady 1 conformal a=0.1: goodput 0.982+-0.001 miss 0.017+-0.001 rej 0.001 p95 4177
+steady 1 conformal a=0.05: goodput 0.980+-0.002 miss 0.017+-0.001 rej 0.003 p95 4165
+steady 1 conformal-bound a=0.1: goodput 0.850+-0.024 miss 0.009+-0.001 rej 0.143 p95 3809
+steady 1.4 rank_only: goodput 0.963+-0.002 miss 0.037+-0.002 rej 0.000 p95 4716
+steady 1.4 absolute: goodput 0.949+-0.004 miss 0.028+-0.002 rej 0.023 p95 4491
+steady 1.4 strict: goodput 0.033+-0.017 miss 0.087+-0.027 rej 0.965 p95 6373
+steady 1.4 conformal a=0.2: goodput 0.962+-0.002 miss 0.037+-0.002 rej 0.000 p95 4719
+steady 1.4 conformal a=0.1: goodput 0.961+-0.003 miss 0.038+-0.002 rej 0.002 p95 4722
+steady 1.4 conformal a=0.05: goodput 0.954+-0.006 miss 0.036+-0.002 rej 0.011 p95 4691
+steady 1.4 conformal-bound a=0.1: goodput 0.794+-0.017 miss 0.016+-0.001 rej 0.194 p95 4065
+steady 1.8 rank_only: goodput 0.934+-0.003 miss 0.066+-0.003 rej 0.000 p95 5302
+steady 1.8 absolute: goodput 0.917+-0.005 miss 0.048+-0.004 rej 0.036 p95 4950
+steady 1.8 strict: goodput 0.018+-0.010 miss 0.101+-0.022 rej 0.981 p95 6415
+steady 1.8 conformal a=0.2: goodput 0.935+-0.003 miss 0.065+-0.003 rej 0.001 p95 5287
+steady 1.8 conformal a=0.1: goodput 0.931+-0.004 miss 0.064+-0.003 rej 0.005 p95 5292
+steady 1.8 conformal a=0.05: goodput 0.872+-0.014 miss 0.048+-0.001 rej 0.084 p95 4949
+steady 1.8 conformal-bound a=0.1: goodput 0.730+-0.017 miss 0.022+-0.001 rej 0.254 p95 4253
+steady 2.4 rank_only: goodput 0.880+-0.005 miss 0.120+-0.005 rej 0.000 p95 6385
+steady 2.4 absolute: goodput 0.855+-0.009 miss 0.075+-0.004 rej 0.076 p95 5513
+steady 2.4 strict: goodput 0.012+-0.003 miss 0.121+-0.021 rej 0.986 p95 7125
+steady 2.4 conformal a=0.2: goodput 0.874+-0.012 miss 0.120+-0.005 rej 0.006 p95 6380
+steady 2.4 conformal a=0.1: goodput 0.815+-0.026 miss 0.097+-0.002 rej 0.097 p95 6010
+steady 2.4 conformal a=0.05: goodput 0.728+-0.027 miss 0.051+-0.001 rej 0.233 p95 5019
+steady 2.4 conformal-bound a=0.1: goodput 0.632+-0.025 miss 0.033+-0.002 rej 0.346 p95 4573
+throttle 0.6 rank_only: goodput 0.897+-0.002 miss 0.103+-0.002 rej 0.000 p95 8322
+throttle 0.6 absolute: goodput 0.838+-0.003 miss 0.047+-0.002 rej 0.121 p95 4893
+throttle 0.6 strict: goodput 0.184+-0.074 miss 0.067+-0.031 rej 0.813 p95 5819
+throttle 0.6 conformal a=0.2: goodput 0.847+-0.004 miss 0.059+-0.001 rej 0.100 p95 5386
+throttle 0.6 conformal a=0.1: goodput 0.813+-0.007 miss 0.029+-0.001 rej 0.163 p95 4337
+throttle 0.6 conformal a=0.05: goodput 0.770+-0.011 miss 0.016+-0.001 rej 0.216 p95 4035
+throttle 0.6 conformal-bound a=0.1: goodput 0.656+-0.014 miss 0.008+-0.001 rej 0.338 p95 3697
+throttle 1 rank_only: goodput 0.871+-0.003 miss 0.129+-0.003 rej 0.000 p95 9482
+throttle 1 absolute: goodput 0.819+-0.004 miss 0.053+-0.002 rej 0.135 p95 5071
+throttle 1 strict: goodput 0.104+-0.059 miss 0.091+-0.042 rej 0.893 p95 6066
+throttle 1 conformal a=0.2: goodput 0.822+-0.005 miss 0.066+-0.001 rej 0.120 p95 5531
+throttle 1 conformal a=0.1: goodput 0.790+-0.007 miss 0.038+-0.002 rej 0.178 p95 4664
+throttle 1 conformal a=0.05: goodput 0.700+-0.042 miss 0.030+-0.003 rej 0.278 p95 4486
+throttle 1 conformal-bound a=0.1: goodput 0.648+-0.022 miss 0.014+-0.002 rej 0.342 p95 3973
+throttle 1.4 rank_only: goodput 0.835+-0.005 miss 0.165+-0.005 rej 0.000 p95 11426
+throttle 1.4 absolute: goodput 0.797+-0.004 miss 0.064+-0.003 rej 0.148 p95 5388
+throttle 1.4 strict: goodput 0.033+-0.017 miss 0.087+-0.027 rej 0.965 p95 6373
+throttle 1.4 conformal a=0.2: goodput 0.789+-0.020 miss 0.082+-0.005 rej 0.140 p95 5961
+throttle 1.4 conformal a=0.1: goodput 0.746+-0.030 miss 0.056+-0.004 rej 0.210 p95 5160
+throttle 1.4 conformal a=0.05: goodput 0.656+-0.048 miss 0.043+-0.002 rej 0.314 p95 4887
+throttle 1.4 conformal-bound a=0.1: goodput 0.598+-0.027 miss 0.020+-0.002 rej 0.389 p95 4247
+throttle 1.8 rank_only: goodput 0.783+-0.006 miss 0.217+-0.006 rej 0.000 p95 14352
+throttle 1.8 absolute: goodput 0.771+-0.005 miss 0.080+-0.004 rej 0.163 p95 5659
+throttle 1.8 strict: goodput 0.018+-0.010 miss 0.101+-0.022 rej 0.981 p95 6415
+throttle 1.8 conformal a=0.2: goodput 0.718+-0.032 miss 0.104+-0.007 rej 0.199 p95 6553
+throttle 1.8 conformal a=0.1: goodput 0.691+-0.036 miss 0.077+-0.003 rej 0.251 p95 5661
+throttle 1.8 conformal a=0.05: goodput 0.632+-0.038 miss 0.049+-0.001 rej 0.334 p95 5034
+throttle 1.8 conformal-bound a=0.1: goodput 0.586+-0.021 miss 0.026+-0.002 rej 0.397 p95 4398
+throttle 2.4 rank_only: goodput 0.671+-0.010 miss 0.329+-0.010 rej 0.000 p95 23636
+throttle 2.4 absolute: goodput 0.720+-0.005 miss 0.099+-0.004 rej 0.201 p95 6019
+throttle 2.4 strict: goodput 0.012+-0.003 miss 0.121+-0.021 rej 0.986 p95 7125
+throttle 2.4 conformal a=0.2: goodput 0.630+-0.035 miss 0.147+-0.006 rej 0.260 p95 7490
+throttle 2.4 conformal a=0.1: goodput 0.608+-0.033 miss 0.099+-0.002 rej 0.324 p95 6180
+throttle 2.4 conformal a=0.05: goodput 0.568+-0.029 miss 0.051+-0.001 rej 0.401 p95 5106
+throttle 2.4 conformal-bound a=0.1: goodput 0.521+-0.023 miss 0.036+-0.003 rej 0.459 p95 4712

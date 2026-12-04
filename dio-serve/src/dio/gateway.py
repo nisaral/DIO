@@ -349,6 +349,10 @@ class DIOGateway:
             admission_off=cfg.admission_off,
             admission_mode=cfg.admission_mode,
             admission_percentile=cfg.admission_percentile,
+            conformal_alpha=cfg.conformal_alpha,
+            conformal_gamma=cfg.conformal_gamma,
+            conformal_probe_every=cfg.conformal_probe_every,
+            conformal_target=cfg.conformal_target,
             recent_latency_window=cfg.recent_latency_window,
             batch_size=cfg.batch_size,
             tier_mismatch_ms=cfg.tier_mismatch_ms,
@@ -1147,7 +1151,7 @@ class DIOGateway:
                     client, worker_id, comp_body, self.config.request_timeout_s
                 )
         except Exception as e:
-            self.scheduler.release(worker_id)
+            self.scheduler.release(worker_id, decision)
             log.exception("Backend %s failed", worker_id)
             raise HTTPException(502, f"backend {worker_id} error: {e}") from e
 
@@ -1192,7 +1196,9 @@ class DIOGateway:
 
         # Success flag: a failed request must not train the learner nor count
         # toward goodput.
-        self.scheduler.feedback(worker_id, e2e_ms, tokens, success=resp.status_code < 400)
+        self.scheduler.feedback(
+            worker_id, e2e_ms, tokens, success=resp.status_code < 400, decision=decision
+        )
 
         if resp.status_code >= 400:
             return JSONResponse(status_code=resp.status_code, content=data)
@@ -1245,7 +1251,7 @@ class DIOGateway:
         client = self._http()
 
         try:
-            worker_id, _decision = self.scheduler.pick(
+            worker_id, decision = self.scheduler.pick(
                 prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends
             )
         except AdmissionError as e:
@@ -1293,7 +1299,7 @@ class DIOGateway:
         try:
             upstream = await client.send(request, stream=True)
         except Exception as e:
-            self.scheduler.release(worker_id)
+            self.scheduler.release(worker_id, decision)
             log.exception("Backend %s failed to open stream", worker_id)
             raise HTTPException(502, f"backend {worker_id} error: {e}") from e
 
@@ -1303,7 +1309,11 @@ class DIOGateway:
             await upstream.aclose()
             # The request never streamed, so close out the pending slot promptly.
             self.scheduler.feedback(
-                worker_id, (time.perf_counter() - t0) * 1000.0, tokens, success=False
+                worker_id,
+                (time.perf_counter() - t0) * 1000.0,
+                tokens,
+                success=False,
+                decision=decision,
             )
             if status >= 500 and self.scheduler.note_failure(worker_id):
                 log.warning(
@@ -1347,10 +1357,10 @@ class DIOGateway:
                 if client_gone:
                     # The caller hung up; the engine may be blameless, so return the
                     # pending slot without recording a sample.
-                    self.scheduler.release(worker_id)
+                    self.scheduler.release(worker_id, decision)
                 else:
                     self.scheduler.feedback(
-                        worker_id, e2e_ms, tokens, success=stream_ok
+                        worker_id, e2e_ms, tokens, success=stream_ok, decision=decision
                     )
 
         return StreamingResponse(
@@ -1362,7 +1372,7 @@ class DIOGateway:
                 # Headers are flushed before the stream's latency is known, so a
                 # stream can advertise the budget and the *prediction* only.
                 "X-DIO-Budget-Ms": f"{self.config.slo_ms:.0f}",
-                "X-DIO-Predicted-Ms": f"{_decision.total_ms:.1f}",
+                "X-DIO-Predicted-Ms": f"{decision.total_ms:.1f}",
             },
         )
 
@@ -1392,7 +1402,7 @@ class DIOGateway:
         client = self._http()
 
         try:
-            worker_id, _decision = self.scheduler.pick(
+            worker_id, decision = self.scheduler.pick(
                 prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends
             )
         except AdmissionError as e:
@@ -1447,7 +1457,7 @@ class DIOGateway:
                 )
                 upstream = await client.send(request, stream=True)
         except Exception as e:
-            self.scheduler.release(worker_id)
+            self.scheduler.release(worker_id, decision)
             log.exception("Backend %s failed to open stream", worker_id)
             raise HTTPException(502, f"backend {worker_id} error: {e}") from e
 
@@ -1456,7 +1466,11 @@ class DIOGateway:
             status = upstream.status_code
             await upstream.aclose()
             self.scheduler.feedback(
-                worker_id, (time.perf_counter() - t0) * 1000.0, tokens, success=False
+                worker_id,
+                (time.perf_counter() - t0) * 1000.0,
+                tokens,
+                success=False,
+                decision=decision,
             )
             if status >= 500 and self.scheduler.note_failure(worker_id):
                 log.warning(
@@ -1636,11 +1650,11 @@ class DIOGateway:
                 e2e_ms = (time.perf_counter() - t0) * 1000.0
                 await upstream.aclose()
                 if client_gone:
-                    self.scheduler.release(worker_id)
+                    self.scheduler.release(worker_id, decision)
                 else:
                     # Same feature the prediction used -- see _proxy_json.
                     self.scheduler.feedback(
-                        worker_id, e2e_ms, tokens, success=stream_ok
+                        worker_id, e2e_ms, tokens, success=stream_ok, decision=decision
                     )
 
         return StreamingResponse(
@@ -1650,7 +1664,7 @@ class DIOGateway:
                 "X-DIO-Backend": worker_id,
                 "Cache-Control": "no-cache",
                 "X-DIO-Budget-Ms": f"{self.config.slo_ms:.0f}",
-                "X-DIO-Predicted-Ms": f"{_decision.total_ms:.1f}",
+                "X-DIO-Predicted-Ms": f"{decision.total_ms:.1f}",
             },
         )
 

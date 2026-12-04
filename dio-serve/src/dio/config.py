@@ -33,8 +33,20 @@ class DIOConfig(BaseSettings):
     #          first (it only sheds when the whole pool looks saturated), so a
     #          pool that is slow but unequal keeps answering 200s; use "strict"
     #          when the SLO is a real admission contract.
-    admission_mode: Literal["absolute", "empirical", "strict", "rank_only"] = "empirical"
+    # conformal = reject if the online-calibrated upper bound on latency
+    #          exceeds slo_ms; long-run SLO-miss rate among (non-probe)
+    #          admissions is at most conformal_alpha, with no assumption on the
+    #          latency distribution.
+    admission_mode: Literal[
+        "absolute", "empirical", "strict", "rank_only", "conformal"
+    ] = "empirical"
     admission_percentile: float = 95.0  # for empirical / strict modes
+    conformal_alpha: float = 0.1  # target miss rate of the calibrated bound
+    conformal_gamma: float = 0.2  # log-space step of the multiplier
+    conformal_probe_every: int = 10  # admit every k-th reject as a probe; 0 = off
+    # "slo": track the SLO-miss rate among admitted requests (risk control).
+    # "bound": track coverage of the admit-time latency bound (more conservative).
+    conformal_target: Literal["slo", "bound"] = "slo"
     recent_latency_window: int = 64
 
     # Cost coefficients (paper defaults)
