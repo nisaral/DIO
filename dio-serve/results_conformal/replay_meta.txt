@@ -1,0 +1,4 @@
+% dataset: runs, requests, MAPE, SLO(p50/p75/p90) ms
+% dual-T4 matched: 30 runs, 900 requests, MAPE 117%, 1631/3086/3318
+% dual-T4 x2 delay: 20 runs, 600 requests, MAPE 114%, 1817/3320/6221
+% T4+A30 mixed length: 15 runs, 600 requests, MAPE 38%, 1825/3599/7745

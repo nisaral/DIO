@@ -119,7 +119,7 @@ def serve(
     admission_mode: str = typer.Option(
         "empirical",
         "--admission-mode",
-        help="absolute|empirical|strict|rank_only (ŷ ranking vs observed-percentile gate)",
+        help="absolute|empirical|strict|rank_only|conformal (conformal = online-calibrated bound vs SLO)",
     ),
     tokenizer: str = typer.Option(
         "",

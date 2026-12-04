@@ -45,6 +45,13 @@ class RoutingDecision:
     # applied because it exceeded the predicted service time (see _score).
     bonus_clamped_ms: float = 0.0
     affinity_hit: bool = False
+    # Conformal admission (admission_mode == "conformal"): the calibrated upper
+    # bound this request was admitted under, the multiplier that produced it,
+    # and whether it was let through as a probe despite the bound exceeding
+    # the SLO. None when the conformal gate is not active.
+    admit_bound_ms: Optional[float] = None
+    conformal_q: Optional[float] = None
+    probe: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -62,6 +69,9 @@ class RoutingDecision:
             "engine_prefix_bonus_ms": self.engine_prefix_bonus_ms,
             "bonus_clamped_ms": self.bonus_clamped_ms,
             "affinity_hit": self.affinity_hit,
+            "admit_bound_ms": self.admit_bound_ms,
+            "conformal_q": self.conformal_q,
+            "probe": self.probe,
         }
 
 
@@ -85,6 +95,11 @@ class AdmissionStats:
     rejected_slo_suppressed: int = 0
     would_admit_absolute: int = 0
     absolute_vs_active_disagree: int = 0
+    # Conformal gate: requests admitted as probes while the gate was closed,
+    # and completions that exceeded the bound they were admitted under.
+    conformal_probes: int = 0
+    conformal_updates: int = 0
+    conformal_misses: int = 0
 
     def snapshot(self, slo_ms: float, admission_enabled: bool, **extra: Any) -> Dict[str, Any]:
         total = self.completed_total
@@ -111,10 +126,154 @@ class AdmissionStats:
             "would_reject_absolute": self.would_reject_absolute,
             "would_admit_absolute": self.would_admit_absolute,
             "absolute_vs_active_disagree": self.absolute_vs_active_disagree,
+            "conformal_probes": self.conformal_probes,
+            "conformal_updates": self.conformal_updates,
+            "conformal_misses": self.conformal_misses,
+            "conformal_miss_rate": (
+                (self.conformal_misses / self.conformal_updates)
+                if self.conformal_updates
+                else 0.0
+            ),
             "absolute_disagree_frac": (
                 (self.absolute_vs_active_disagree / cmp_n) if cmp_n else 0.0
             ),
             **extra,
+        }
+
+
+class ConformalCalibrator:
+    """Online conformal multiplier that turns a ranking score into an admit rule.
+
+    The ranking model is only trusted for *order*. A request with score ``S``
+    is admitted on this backend iff ``q * S <= SLO``; ``q`` is one scalar per
+    backend, adapted after every completed request by a quantile-tracking step
+    in log space::
+
+        log q <- log q + gamma * (err - alpha)
+
+    Two targets define ``err``:
+
+    ``slo`` (default)   ``err = 1[actual > SLO]``. Summing the update gives
+        ``mean(err) - alpha <= (log q_T - log q_0) / (gamma * T)``, so the
+        long-run SLO-miss rate among admitted requests is at most ``alpha``
+        whenever ``log q`` stays bounded above -- which it does, because a
+        large enough ``q`` admits nothing and so produces no further misses.
+        This is online risk control: the gate sheds the highest-score requests
+        first and only as many as the target requires.
+
+    ``bound``   ``err = 1[actual > q * S]`` (the admit-time bound). ``q * S``
+        is then a (1 - alpha) upper prediction bound on latency; the gate is
+        more conservative because every admitted bound already fits the SLO.
+
+    Neither statement assumes a latency distribution or stationarity. Both are
+    over requests the gate observed: a rejected request never yields a latency.
+    """
+
+    __slots__ = (
+        "alpha",
+        "gamma",
+        "log_q",
+        "misses",
+        "pending",
+        "smax",
+        "target",
+        "updates",
+    )
+
+    def __init__(
+        self,
+        alpha: float = 0.1,
+        gamma: float = 0.2,
+        q0: float = 1.0,
+        target: str = "slo",
+    ) -> None:
+        self.alpha = min(0.999, max(0.001, float(alpha)))
+        self.gamma = max(1e-6, float(gamma))
+        self.target = "bound" if str(target).lower() == "bound" else "slo"
+        self.log_q = math.log(max(1e-9, float(q0)))
+        self.updates = 0
+        self.misses = 0
+        # Decisions of admitted, not-yet-completed requests. feedback()/release()
+        # match by identity when the caller hands the decision back, and fall
+        # back to arrival order (exact for sequential traffic) when it does not.
+        self.pending: Deque["RoutingDecision"] = deque(maxlen=4096)
+        # Slowly decaying max of scores seen, for the lower clamp (see update).
+        self.smax = 1.0
+
+    @property
+    def q(self) -> float:
+        return math.exp(self.log_q)
+
+    def bound(self, score_ms: float) -> float:
+        return self.q * max(1.0, float(score_ms))
+
+    def take(self, decision: Optional["RoutingDecision"]) -> Optional["RoutingDecision"]:
+        """Remove and return the pending record for ``decision`` (identity), or
+        the oldest one when no decision is given."""
+        if decision is not None:
+            for i, d in enumerate(self.pending):
+                if d is decision:
+                    del self.pending[i]
+                    return d
+            return None
+        return self.pending.popleft() if self.pending else None
+
+    def note_score(self, score_ms: float) -> None:
+        """Record a score seen at pick time, admitted or not (for the clamp)."""
+        self.smax = max(self.smax, float(score_ms), 1.0)
+
+    def update(
+        self,
+        actual_ms: float,
+        bound_ms: float,
+        *,
+        slo_ms: Optional[float] = None,
+        score_ms: Optional[float] = None,
+        probe: bool = False,
+    ) -> bool:
+        """Apply one step; returns whether this request counted as a miss."""
+        if self.target == "slo" and slo_ms is not None:
+            miss = float(actual_ms) > float(slo_ms)
+            if probe:
+                # A probe was admitted *outside* the gate. Its failure says
+                # nothing about the gate being too loose; its success is
+                # evidence the gate is too tight.
+                if not miss:
+                    self.log_q -= self.gamma * self.alpha
+                self._clamp(slo_ms, score_ms)
+                return False
+        else:
+            miss = float(actual_ms) > float(bound_ms)
+        self.updates += 1
+        if miss:
+            self.misses += 1
+        self.log_q += self.gamma * ((1.0 if miss else 0.0) - self.alpha)
+        self._clamp(slo_ms, score_ms)
+        return miss
+
+    def _clamp(self, slo_ms: Optional[float], score_ms: Optional[float]) -> None:
+        self.smax = max(0.999 * self.smax, 1.0)
+        if score_ms is not None:
+            self.smax = max(self.smax, float(score_ms))
+        lo = -30.0
+        if self.target == "slo" and slo_ms is not None:
+            # At SLO / smax the gate already admits every score it has seen.
+            # Letting q drift far below that buys nothing and only delays the
+            # reaction to the next overload, so stop at a quarter of it (about
+            # eight misses away from biting at the default step). A lower clamp
+            # can only make the gate tighter, so "<= alpha" is unaffected.
+            lo = max(lo, math.log(max(1e-9, 0.25 * float(slo_ms) / self.smax)))
+        self.log_q = max(lo, min(30.0, self.log_q))
+
+    def snapshot(self) -> Dict[str, Any]:
+        return {
+            "q": self.q,
+            "alpha": self.alpha,
+            "gamma": self.gamma,
+            "target": self.target,
+            "updates": self.updates,
+            "misses": self.misses,
+            "miss_rate": (self.misses / self.updates) if self.updates else 0.0,
         }
 
 
@@ -409,6 +568,8 @@ class Scheduler:
       - absolute: reject if min score > SLO (legacy; depends on ŷ magnitude)
       - empirical: reject if rolling observed latency percentile > SLO
       - rank_only: hard VRAM/tier blocks only (no absolute ŷ gate)
+      - conformal: reject if q_w * score > SLO, with q_w adapted online so
+        that at most ~alpha of non-probe admissions miss the SLO in the long run
     """
 
     def __init__(
@@ -448,6 +609,11 @@ class Scheduler:
         learner_step_frac: float = 0.05,
         learner_slope_max: float = 200.0,
         learner_intercept_max: float = 1e6,
+        conformal_alpha: float = 0.1,
+        conformal_gamma: float = 0.2,
+        conformal_q0: float = 1.0,
+        conformal_probe_every: int = 10,
+        conformal_target: str = "slo",
     ) -> None:
         self.strategy = strategy.lower().replace("-", "_")
         self.dual = dual
@@ -517,6 +683,36 @@ class Scheduler:
         self.recent_e2e: Deque[float] = deque(maxlen=max(8, recent_latency_window))
         self.admission = AdmissionStats()
         self.last_decision: Optional[RoutingDecision] = None
+        # Conformal admission state (one calibrator per backend).
+        self.conformal_alpha = float(conformal_alpha)
+        self.conformal_gamma = float(conformal_gamma)
+        self.conformal_q0 = float(conformal_q0)
+        self.conformal_target = str(conformal_target or "slo").lower()
+        # While the gate is closed, admit every k-th would-be reject as a probe:
+        # a closed gate observes nothing, so without probes it could never
+        # learn that the backend recovered. 0 disables probing.
+        self.conformal_probe_every = max(0, int(conformal_probe_every))
+        self._conformal_reject_streak = 0
+        self.conformal: Dict[str, ConformalCalibrator] = {}
+
+    def _is_conformal(self) -> bool:
+        return (not self.admission_off) and self.admission_mode in (
+            "conformal",
+            "aci",
+            "calibrated",
+        )
+
+    def _calibrator(self, worker_id: str) -> ConformalCalibrator:
+        cal = self.conformal.get(worker_id)
+        if cal is None:
+            cal = ConformalCalibrator(
+                self.conformal_alpha,
+                self.conformal_gamma,
+                self.conformal_q0,
+                self.conformal_target,
+            )
+            self.conformal[worker_id] = cal
+        return cal
 
     def _percentile(self, xs: List[float], p: float) -> float:
         if not xs:
@@ -916,6 +1112,7 @@ class Scheduler:
             best_dec: Optional[RoutingDecision] = None
             any_candidate = False
             all_scores: List[float] = []
+            candidates: List[Tuple[float, str, RoutingDecision]] = []
             # One hash for the whole request (see _score).
             pkey = self._prefix_hash(prompt)
 
@@ -929,6 +1126,7 @@ class Scheduler:
                     continue
                 any_candidate = True
                 all_scores.append(float(score))
+                candidates.append((float(score), wid, dec))
                 if score < best_score:
                     best_score = score
                     best_id = wid
@@ -955,7 +1153,40 @@ class Scheduler:
             else:
                 self.admission.would_admit_absolute += 1
 
-            reject, reason = self._should_reject_slo(best_score, all_scores)
+            if self._is_conformal():
+                # Ranking stays on the raw score; admission uses the calibrated
+                # bound. Take the best-ranked backend whose bound fits the SLO.
+                reject, reason = True, "conformal_bound>SLO"
+                for sc, wid, dec in sorted(candidates, key=lambda c: c[0]):
+                    cal = self._calibrator(wid)
+                    cal.note_score(sc)
+                    b = cal.bound(sc)
+                    if b <= self.slo_ms:
+                        best_id, best_dec, best_score = wid, dec, sc
+                        best_dec.admit_bound_ms = b
+                        best_dec.conformal_q = cal.q
+                        reject, reason = False, "conformal_ok"
+                        break
+                if reject:
+                    self._conformal_reject_streak += 1
+                    k = self.conformal_probe_every
+                    if k > 0 and self._conformal_reject_streak >= k:
+                        # Probe on the best-ranked backend. It is admitted with a
+                        # bound above the SLO, so it is excluded from the SLO
+                        # guarantee but still calibrates q.
+                        cal = self._calibrator(best_id)
+                        best_dec.admit_bound_ms = cal.bound(best_score)
+                        best_dec.conformal_q = cal.q
+                        best_dec.probe = True
+                        self.admission.conformal_probes += 1
+                        self._conformal_reject_streak = 0
+                        reject, reason = False, "conformal_probe"
+                else:
+                    self._conformal_reject_streak = 0
+                if not reject:
+                    self._calibrator(best_id).pending.append(best_dec)
+            else:
+                reject, reason = self._should_reject_slo(best_score, all_scores)
             if absolute_would_reject != reject:
                 self.admission.absolute_vs_active_disagree += 1
 
@@ -990,10 +1221,17 @@ class Scheduler:
         pred.pending += 1
         pred.inflight_log.append(pred.pending)
 
-    def release(self, worker_id: str) -> None:
+    def release(
+        self, worker_id: str, decision: Optional[RoutingDecision] = None
+    ) -> None:
         with self._lock:
             if worker_id in self.predictors and self.predictors[worker_id].pending > 0:
                 self.predictors[worker_id].pending -= 1
+            cal = self.conformal.get(worker_id)
+            if cal is not None:
+                # The request left without a latency sample: forget its record so
+                # later completions are not matched against it.
+                cal.take(decision)
 
     def feedback(
         self,
@@ -1003,6 +1241,7 @@ class Scheduler:
         *,
         predicted_ms: Optional[float] = None,
         success: bool = True,
+        decision: Optional[RoutingDecision] = None,
     ) -> None:
         """Record the outcome of one request.
 
@@ -1020,6 +1259,27 @@ class Scheduler:
                 log = self.predictors[worker_id].inflight_log
                 if log:
                     inflight = log.popleft()
+            # Conformal: the bound this request was admitted under. Prefer the
+            # decision handed back by the caller (exact pairing); otherwise fall
+            # back to FIFO order, which is exact for sequential traffic.
+            cal = self.conformal.get(worker_id)
+            c_rec: Optional[RoutingDecision] = None
+            if cal is not None:
+                c_rec = cal.take(decision)
+            if success and cal is not None and c_rec is not None:
+                c_bound = float(c_rec.admit_bound_ms or 0.0)
+                c_score = float(c_rec.total_ms)
+                c_probe = bool(c_rec.probe)
+                if not c_probe:
+                    self.admission.conformal_updates += 1
+                if cal.update(
+                    e2e_ms,
+                    c_bound,
+                    slo_ms=self.slo_ms,
+                    score_ms=c_score,
+                    probe=c_probe,
+                ):
+                    self.admission.conformal_misses += 1
             if success:
                 if worker_id in self.predictors:
                     info = self.predictors[worker_id].update(e2e_ms, tokens, inflight)
@@ -1091,6 +1351,9 @@ class Scheduler:
                     empirical_p_ms=emp_p,
                     recent_e2e_n=len(self.recent_e2e),
                 ),
+                "conformal": {
+                    wid: cal.snapshot() for wid, cal in self.conformal.items()
+                },
                 "last_decision": self.last_decision.as_dict() if self.last_decision else None,
                 "decisions": list(self.decision_log),
                 "prediction": {
