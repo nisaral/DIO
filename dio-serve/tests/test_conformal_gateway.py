@@ -4,10 +4,10 @@ import asyncio
 
 import httpx
 import pytest
+from test_gateway_contract import _ScriptedEngine
 
 from dio.backends import Backend, MockBackendServer
 from dio.gateway import DIOGateway
-from tests.test_gateway_contract import _ScriptedEngine
 
 PORT_JSON = 19961
 PORT_REJECT = 19962

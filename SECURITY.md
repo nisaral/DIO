@@ -11,11 +11,11 @@ under a false assumption.
 
 | Version | Supported |
 |---------|-----------|
-| 0.4.x   | Yes       |
-| < 0.4   | No        |
+| 0.5.x   | Yes       |
+| < 0.5   | No        |
 
-Security fixes land on the latest 0.4.x release. Older versions, including the pre-0.4
-research releases and the legacy Go control plane in `DIO/`, are unsupported and will not
+Security fixes land on the latest 0.5.x release. Older versions, including the pre-0.4
+research releases, are unsupported and will not
 receive fixes. Please reproduce any report against the current version before filing it.
 
 ---

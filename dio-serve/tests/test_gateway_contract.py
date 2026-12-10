@@ -1,7 +1,7 @@
 """Gateway contract: error envelope, model ids, budget headers, SSE->ndjson.
 
 Every case here is a defect that a dogfooding agent hit while driving one live
-gateway (see docs/launch): a malformed body reporting a framework 422, an
+gateway: a malformed body reporting a framework 422, an
 unknown model name served as a 200, a legal-looking ``max_tokens`` poisoning the
 learned prediction, streamed tool calls vanishing, and ``done_reason`` always
 saying ``stop``.
@@ -253,7 +253,7 @@ async def test_absurd_max_tokens_cannot_poison_the_prediction():
     assert decision["exec_ms"] < 1e6
     m = gw.scheduler.metrics()
     # Pre-fix this one request left mae_ms in the tens of millions and mape in
-    # the millions of percent (see docs/launch/evidence); the point of the clamp
+    # the millions of percent; the point of the clamp
     # is that a single sample stays a prediction error, not a poisoned statistic.
     assert m["prediction"]["mae_ms"] < 1e5
     assert m["prediction"]["mape_pct"] < 1e5
