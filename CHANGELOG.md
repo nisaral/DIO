@@ -2,6 +2,22 @@
 
 All notable changes to DIO and `dio-serve` will be documented in this file.
 
+## [0.5.0]
+
+### Added
+- `--admission-mode conformal`: online-calibrated load shedding with a target SLO-miss rate.
+- `dio serve` with no arguments auto-detects local Ollama / vLLM / SGLang engines.
+- `-b` accepts a port (`-b 8000`) or `host:port`.
+- PyPI publishing workflow.
+
+### Changed
+- `dio demo` now slows one engine mid-run and compares round-robin, sticky and DIO.
+  `--duration` is replaced by `--agents` and `--turns`.
+- Without a config file, `dio serve` rejects no requests unless `--slo-ms` or
+  `--admission-mode` is given.
+- Command-line flags now override values from `dio.yaml` (previously only host, port
+  and backends did).
+
 ## [Unreleased] - production hardening
 
 Every change below came out of auditing the gateway and then dogfooding it; each

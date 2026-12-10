@@ -1,6 +1,0 @@
-grpcio
-grpcio-tools
-torch
-transformers
-accelerate
-protobuf

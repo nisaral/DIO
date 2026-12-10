@@ -251,20 +251,7 @@ Engines use GPU node pools; DIO uses CPU pool.
 
 ---
 
-## 7. Comparison: Python package vs Go plane
-
-| | **dio-serve (Python)** | **DIO Go manager** |
-|--|------------------------|--------------------|
-| Install | `pip install` | Go build + binaries |
-| Integration | OpenAI HTTP wrap | gRPC workers + gateway |
-| Best for | research on any cloud, product demos | ultra-low overhead control plane studies |
-| Location | `dio-serve/` | `DIO/` |
-
-Both implement the **same scheduling ideas**. Prefer **dio-serve** for wrap-around adoption.
-
----
-
-## 8. Security & multi-tenant notes
+## 7. Security & multi-tenant notes
 
 - DIO does not authenticate by default — put it **behind** your API gateway / mTLS / VPC.
 - Treat `/debug/*` as **admin-only** in production (network policy or auth middleware).
@@ -272,7 +259,7 @@ Both implement the **same scheduling ideas**. Prefer **dio-serve** for wrap-arou
 
 ---
 
-## 9. Extensibility hooks
+## 8. Extensibility hooks
 
 | Hook | How |
 |------|-----|
@@ -283,7 +270,7 @@ Both implement the **same scheduling ideas**. Prefer **dio-serve** for wrap-arou
 
 ---
 
-## 10. Mental model for contributors
+## 9. Mental model for contributors
 
 ```text
 backends.py   → what we wrap (URLs)

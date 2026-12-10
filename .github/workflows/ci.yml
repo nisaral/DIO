@@ -75,7 +75,7 @@ jobs:
           dio config --config dio.ci.yaml
 
       - name: Run the offline demo (mock backends, no GPU)
-        run: dio demo --port 18085 --duration 4
+        run: dio demo --port 18085 --turns 6
 
   package:
     name: build sdist + wheel

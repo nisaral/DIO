@@ -10,8 +10,4 @@
 *.cls linguist-vendored
 *.sty linguist-vendored
 *.bbl linguist-documentation
-paper_drafts_latex/** linguist-documentation
-figs/** linguist-documentation
-tables.csv linguist-documentation
 *.log linguist-vendored
-Hetero_gpu_T4 linguist-vendored

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dio-serve"
 dynamic = ["version"]
-description = "DIO: predictive NLMS orchestrator that wraps vLLM, Ollama, SGLang, and OpenAI engines - zero engine patches"
+description = "Load balancer for several vLLM / Ollama / SGLang servers that learns which one is fast. OpenAI and Ollama compatible."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
@@ -13,7 +13,7 @@ authors = [
   { name = "Keyush Nisar", email = "nisarkeyush3@gmail.com" },
 ]
 keywords = [
-  "llm", "vllm", "ollama", "inference", "scheduling", "load-balancing",
+  "llm", "llm-gateway", "load-balancer", "ollama-load-balancer", "vllm", "ollama", "inference", "scheduling", "load-balancing",
   "nlms", "openai", "heterogeneous-gpu", "serving",
 ]
 classifiers = [
