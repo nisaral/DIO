@@ -16,7 +16,7 @@ from rich.table import Table
 
 app = typer.Typer(
     name="dio",
-    help="DIO - predictive NLMS orchestrator that wraps vLLM / OpenAI / Ollama engines.",
+    help="DIO - a load balancer for vLLM / Ollama / SGLang that learns which server is fast.",
     add_completion=False,
     no_args_is_help=True,
 )
@@ -65,17 +65,27 @@ def _bootstrap(
     _setup_logging()
 
 
+def _normalize_url(url: str) -> str:
+    """Accept ``8000``, ``host:8000`` or a full URL."""
+    url = url.strip()
+    if url.isdigit():
+        return f"http://127.0.0.1:{url}"
+    if "://" not in url:
+        return f"http://{url}"
+    return url
+
+
 def _parse_backends(values: List[str], tiers: List[str], vrams: List[float]) -> list:
     from dio.backends import Backend
 
     backends = []
     for i, raw in enumerate(values):
-        # formats: http://host:port  OR  id=http://host:port  OR  id=url;tier=large
+        # formats: PORT | host:port | URL, optionally prefixed id= and suffixed ;tier=large
         bid = f"b{i}"
         url = raw
         tier = tiers[i] if i < len(tiers) else "small"
         vram = vrams[i] if i < len(vrams) else 24000.0
-        if "=" in raw and not raw.startswith("http"):
+        if "=" in raw and "://" not in raw.split("=", 1)[0]:
             # id=url
             bid, url = raw.split("=", 1)
         if ";tier=" in url:
@@ -83,7 +93,7 @@ def _parse_backends(values: List[str], tiers: List[str], vrams: List[float]) -> 
         backends.append(
             Backend(
                 id=bid.strip(),
-                base_url=url.strip(),
+                base_url=_normalize_url(url),
                 tier=tier.strip(),
                 total_vram_mb=vram,
                 free_vram_mb=vram,
@@ -92,13 +102,35 @@ def _parse_backends(values: List[str], tiers: List[str], vrams: List[float]) -> 
     return backends
 
 
+def _detect_backends() -> tuple:
+    """Backends and model map for engines listening on the usual local ports."""
+    import os
+    import tempfile
+
+    from dio.config_file import detect_local_backends, generate_detected_config, load_config_file
+
+    found = asyncio.run(detect_local_backends())
+    if not found:
+        return [], {}
+    fd, path = tempfile.mkstemp(suffix=".yaml")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(generate_detected_config(found))
+        backends, _cfg, model_map = load_config_file(path)
+    finally:
+        os.unlink(path)
+    return backends, model_map
+
+
 @app.command("serve")
 def serve(
+    ctx: typer.Context,
     backend: List[str] = typer.Option(
         [],
         "--backend",
         "-b",
-        help="Backend base URL (repeatable). Formats: URL | id=URL | id=URL;tier=large",
+        help="Engine to route to (repeatable): PORT | host:port | URL | id=URL. "
+        "Omit to use dio.yaml, or auto-detect local engines.",
     ),
     config_file: Optional[str] = typer.Option(
         None,
@@ -114,7 +146,9 @@ def serve(
         help="nlms|rls|ewma|static|round_robin|least_loaded",
     ),
     nlms_mode: str = typer.Option("dual", "--nlms-mode", help="dual|single"),
-    slo_ms: float = typer.Option(5000.0, "--slo-ms", help="Admission threshold (ms)"),
+    slo_ms: float = typer.Option(
+        5000.0, "--slo-ms", help="Latency budget (ms). Setting it turns on load shedding."
+    ),
     admission_off: bool = typer.Option(False, "--admission-off", help="Disable SLO admission rejects"),
     admission_mode: str = typer.Option(
         "empirical",
@@ -143,6 +177,10 @@ def serve(
     """
     Start DIO gateway in front of existing OpenAI-compatible engines.
 
+    With no arguments it reads dio.yaml, or finds Ollama / vLLM / SGLang on this machine.
+
+    Short form: ``dio serve -b 8000 -b 8001``
+
     Example (two vLLM servers)::
 
         # GPU0
@@ -156,56 +194,76 @@ def serve(
         curl http://127.0.0.1:8085/v1/chat/completions -H 'Content-Type: application/json' \\
           -d '{"model":"default","messages":[{"role":"user","content":"hi"}]}'
     """
+    import os
+
+    from pydantic import ValidationError
+
     from dio import DIOConfig, DIOGateway
     from dio.config_file import ConfigError, discover_config, load_config_file
 
-    # Priority: --config > auto-discover dio.yaml > CLI --backend flags
+    flags = {
+        "host": host,
+        "port": port,
+        "strategy": strategy,
+        "nlms_mode": nlms_mode,
+        "slo_ms": slo_ms,
+        "admission_off": admission_off,
+        "admission_mode": admission_mode,
+        "tokenizer": tokenizer,
+        "engine_metrics": engine_metrics,
+        "cache_bonus_ms": cache_bonus_ms,
+        "ablation": ablation,
+    }
+
+    def typed(name: str) -> bool:
+        source = ctx.get_parameter_source(name)
+        return source is not None and source.name == "COMMANDLINE"
+
+    def with_tokenizer(values: dict) -> dict:
+        if "tokenizer" in values:
+            name = values.pop("tokenizer")
+            values.update(tokenizer_name=name or None, use_tokenizer=bool(name))
+        return values
+
     model_map = {}
-    if config_file or (not backend and discover_config()):
-        try:
-            file_backends, file_cfg, model_map = load_config_file(config_file)
-            console.print(f"[green]Loaded config from[/green] {config_file or discover_config()}")
-            # CLI flags override config file values
+    path = config_file or (None if backend else discover_config())
+    try:
+        if path:
+            file_backends, file_cfg, model_map = load_config_file(str(path))
+            console.print(f"[green]Loaded config from[/green] {path}")
+            # Flags typed on the command line win over the file.
+            overrides = with_tokenizer({k: v for k, v in flags.items() if typed(k)})
+            cfg = DIOConfig(**{**file_cfg.model_dump(), **overrides})
+            backends = _parse_backends(backend, tier, vram) if backend else file_backends
+        else:
+            # Pass only what was typed, so DIO_* environment variables still apply.
+            values = {k: v for k, v in flags.items() if typed(k) or k in ("host", "port")}
+            asked_for_admission = any(
+                typed(k) for k in ("slo_ms", "admission_mode")
+            ) or any(k in os.environ for k in ("DIO_SLO_MS", "DIO_ADMISSION_MODE"))
+            if not asked_for_admission:
+                # A single slow local model must not start answering 503 on its
+                # own: shedding starts once you give a budget (--slo-ms) or a mode.
+                values["admission_mode"] = "rank_only"
+            cfg = DIOConfig(**with_tokenizer(values))
             if backend:
                 backends = _parse_backends(backend, tier, vram)
             else:
-                backends = file_backends
-            cfg = file_cfg
-            # Override with explicit CLI flags if they differ from defaults
-            if host != "0.0.0.0" or cfg.host == "":
-                cfg.host = host
-            if port != 8085:
-                cfg.port = port
-        except ConfigError as e:
-            console.print(f"[red]Invalid config:[/red] {e}")
-            raise typer.Exit(2) from None
-        except FileNotFoundError:
-            if not backend:
-                console.print("[red]No backends specified and no dio.yaml found.[/red]")
-                console.print("  Use: dio serve -b http://localhost:8000")
-                console.print("  Or:  dio init  (to create a config file)")
-                # typer.Exit is control flow, not a wrapped error.
-                raise typer.Exit(1) from None
-            backends = _parse_backends(backend, tier, vram)
-            cfg = DIOConfig(
-                host=host, port=port, strategy=strategy, nlms_mode=nlms_mode,
-                slo_ms=slo_ms, admission_off=admission_off, admission_mode=admission_mode,
-                tokenizer_name=tokenizer or None, use_tokenizer=bool(tokenizer),
-                engine_metrics=engine_metrics, cache_bonus_ms=cache_bonus_ms, ablation=ablation,
-            )
-    else:
-        if not backend:
-            console.print("[red]No backends specified.[/red]")
-            console.print("  Use: dio serve -b http://localhost:8000")
-            console.print("  Or:  dio init  (to create a config file)")
-            raise typer.Exit(1)
-        backends = _parse_backends(backend, tier, vram)
-        cfg = DIOConfig(
-            host=host, port=port, strategy=strategy, nlms_mode=nlms_mode,
-            slo_ms=slo_ms, admission_off=admission_off, admission_mode=admission_mode,
-            tokenizer_name=tokenizer or None, use_tokenizer=bool(tokenizer),
-            engine_metrics=engine_metrics, cache_bonus_ms=cache_bonus_ms, ablation=ablation,
-        )
+                console.print("[dim]No --backend or dio.yaml: looking for local engines...[/dim]")
+                backends, model_map = _detect_backends()
+    except (ConfigError, ValidationError, ValueError) as e:
+        console.print(f"[red]Invalid config:[/red] {e}")
+        raise typer.Exit(2) from None
+    except FileNotFoundError:
+        console.print(f"[red]Config file not found:[/red] {path}")
+        raise typer.Exit(1) from None
+
+    if not backends:
+        console.print("[red]No engines found.[/red] Start Ollama or vLLM, or point at one:")
+        console.print("  dio serve -b 11434")
+        console.print("  dio serve -b http://gpu-host:8000 -b http://other-host:8000")
+        console.print("Just looking? Run [cyan]dio demo[/cyan] (no GPU needed).")
+        raise typer.Exit(1)
 
     table = Table(title="DIO backends")
     table.add_column("id")
@@ -243,73 +301,20 @@ def serve(
 @app.command("demo")
 def demo(
     port: int = typer.Option(8085, "--port", "-p"),
-    duration: float = typer.Option(20.0, "--duration", "-t", help="Seconds of demo traffic"),
+    agents: int = typer.Option(6, "--agents", help="Concurrent agent sessions"),
+    turns: int = typer.Option(12, "--turns", help="Turns per session"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show gateway logs"),
 ) -> None:
     """
-    Zero-GPU demo: spins two mock backends (fast+slow) + DIO, sends traffic, prints metrics.
-    Perfect for CI and first-time smoke tests on any laptop / Kaggle CPU node.
+    Zero-GPU demo: one engine slows down mid-run; compare round-robin, sticky and DIO.
     """
-    from dio import DIOGateway
-    from dio.backends import Backend, MockBackendServer
+    from dio.demo import run_demo
 
-    async def _run() -> None:
-        fast = MockBackendServer(port=19001, latency_mult=1.0, decode_ms_per_token=8.0, name="fast")
-        slow = MockBackendServer(port=19002, latency_mult=2.8, decode_ms_per_token=22.0, name="slow")
-        await fast.start()
-        await slow.start()
-        gw = DIOGateway(
-            backends=[
-                Backend(id="fast", base_url=fast.base_url, tier="small", total_vram_mb=20000),
-                Backend(id="slow", base_url=slow.base_url, tier="small", total_vram_mb=16000),
-            ],
-            strategy="nlms",
-            nlms_mode="dual",
-            slo_ms=30000,
-            admission_off=True,
-            host="127.0.0.1",
-            port=port,
-        )
-        import uvicorn
-
-        config = uvicorn.Config(gw.app, host="127.0.0.1", port=port, log_level="warning")
-        server = uvicorn.Server(config)
-        serve_task = asyncio.create_task(server.serve())
-        await asyncio.sleep(0.8)
-
-        import httpx
-
-        console.print(f"[green]DIO demo listening on http://127.0.0.1:{port}[/green]")
-        n_ok = 0
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            t_end = time.time() + duration
-            i = 0
-            while time.time() < t_end:
-                r = await client.post(
-                    f"http://127.0.0.1:{port}/v1/chat/completions",
-                    json={
-                        "model": "mock",
-                        "messages": [{"role": "user", "content": f"hello {i} " + ("x" * (i % 50))}],
-                        "max_tokens": 32,
-                    },
-                )
-                if r.status_code == 200:
-                    n_ok += 1
-                    backend = r.headers.get("X-DIO-Backend", "?")
-                    if i % 5 == 0:
-                        console.print(f"  req {i}: backend={backend} e2e={r.headers.get('X-DIO-E2E-Ms')}ms")
-                i += 1
-
-        m = gw.scheduler.metrics()
-        console.print(Panel.fit(json.dumps(m["admission"], indent=2), title="Admission"))
-        console.print(Panel.fit(json.dumps({k: v.get("fast_slope") for k, v in m["workers"].items()}, indent=2),
-                                title="Learned slopes"))
-        console.print(f"[bold]Completed OK:[/bold] {n_ok}")
-        server.should_exit = True
-        await serve_task
-        await fast.stop()
-        await slow.stop()
-
-    asyncio.run(_run())
+    if not verbose:
+        logging.getLogger("dio").setLevel(logging.ERROR)
+    results = asyncio.run(run_demo(console, port=port, agents=agents, turns=turns))
+    if any(r["failed"] for r in results.values()):
+        raise typer.Exit(1)
 
 
 @app.command("bench-smoke")

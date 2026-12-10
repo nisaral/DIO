@@ -10,9 +10,6 @@ body:
         of its core, so the fastest way to get a feature accepted is to describe the
         concrete use case and the config you would want to write.
 
-        Note that `dio-serve/` (Python) is the shipping product and where all new feature
-        work goes. The `DIO/` Go control plane is frozen - see CONTRIBUTING.md.
-
   - type: checkboxes
     id: preflight
     attributes:
