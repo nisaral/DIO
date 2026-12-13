@@ -55,6 +55,9 @@ class DIOConfig(BaseSettings):
     # The bonus is at least this share of the fastest engine's predicted service time,
     # so stickiness survives when requests take seconds. 0 keeps the fixed bonus only.
     affinity_ratio: float = 0.75
+    # Send one request to an idle engine that has not been chosen for this many
+    # decisions, so that an out-of-date estimate gets corrected. 0 never does.
+    explore_every: int = 50
     # Bound on the prefix->worker LRU that implements session affinity. Too small
     # and a busy gateway evicts prefixes before their next turn arrives (affinity
     # hit rate collapses); the default holds ~2048 concurrent sessions.

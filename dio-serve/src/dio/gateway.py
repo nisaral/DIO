@@ -383,6 +383,7 @@ class DIOGateway:
             tier_mismatch_ms=cfg.tier_mismatch_ms,
             cache_bonus_ms=cfg.cache_bonus_ms,
             affinity_ratio=cfg.affinity_ratio,
+            explore_every=cfg.explore_every,
             affinity_cache_size=cfg.affinity_cache_size,
             vram_soft_mb=cfg.vram_soft_limit_mb,
             vram_hard_mb=cfg.vram_hard_limit_mb,

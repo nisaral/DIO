@@ -36,12 +36,13 @@ The demo runs three mock engines and slows the fastest one down mid-run:
                               After the slowdown
 | router           | mean latency | still sent to gpu-a | engine switches / session |
 |------------------|--------------|---------------------|---------------------------|
-| round-robin      |       790 ms |                 33% |                       7.3 |
-| sticky (ip_hash) |       736 ms |                 14% |                       0.0 |
-| DIO              |       600 ms |                 12% |                       3.0 |
+| round-robin      |       801 ms |                 33% |                       7.5 |
+| sticky (ip_hash) |       764 ms |                 14% |                       0.0 |
+| DIO              |       676 ms |                 19% |                       3.0 |
 ```
 
 These are mock engines: the table shows behaviour, not hardware performance.
+Numbers vary a little from run to run.
 
 ## Use it
 
@@ -74,9 +75,9 @@ Every response carries `X-DIO-Backend`, so you can see which server answered.
 
   | Engines        | Light load | Heavy load |
   |----------------|------------|------------|
-  | all equal      |        -1% |        +2% |
-  | 1x / 2x / 3x   |       -26% |       -13% |
-  | one slows 6x   |       -11% |       -27% |
+  | all equal      |        -2% |        +2% |
+  | 1x / 2x / 3x   |       -24% |       -14% |
+  | one slows 6x   |       -17% |       -27% |
 
   Negative is better for DIO. The default affinity setting was tuned on this
   simulator, so read these as best-case. Run it with

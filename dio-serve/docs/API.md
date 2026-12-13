@@ -161,6 +161,7 @@ cfg = DIOConfig(
 | `tier_mismatch_ms` | | `500` | small→large soft cost |
 | `cache_bonus_ms` | | `200` | Conversation affinity bonus |
 | `affinity_ratio` | `DIO_AFFINITY_RATIO` | `0.75` | Bonus is at least this share of the fastest engine's predicted service time |
+| `explore_every` | `DIO_EXPLORE_EVERY` | `50` | Try an idle engine again after this many decisions without it (`0` = never) |
 
 Helper:
 

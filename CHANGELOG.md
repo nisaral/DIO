@@ -14,6 +14,9 @@ All notable changes to DIO and `dio-serve` will be documented in this file.
 - Sessions that shared a long system prompt were treated as one conversation and
   sent to one engine.
 - Conversation affinity had little effect when requests took seconds.
+- An engine could be left unused for good: one that had not been tried yet, or one
+  whose first answers were slow (a model loading), kept a pessimistic estimate and
+  got no traffic to correct it.
 - Without a config file, `DIO_HOST` and `DIO_PORT` were ignored by `dio serve`.
 - An unhealthy backend was logged on every probe.
 

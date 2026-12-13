@@ -244,6 +244,8 @@ def load_config_file(
         config_kwargs["cache_bonus_ms"] = float(sched["cache_bonus_ms"])
     if sched.get("affinity_ratio") is not None:
         config_kwargs["affinity_ratio"] = float(sched["affinity_ratio"])
+    if sched.get("explore_every") is not None:
+        config_kwargs["explore_every"] = int(sched["explore_every"])
     if sched.get("affinity_cache_size") is not None:
         config_kwargs["affinity_cache_size"] = int(sched["affinity_cache_size"])
     if sched.get("learner_robust") is not None:
