@@ -1,2 +1,0 @@
-Method,Name,Error,Occurrences
-POST,/v1/completions,CatchResponseError('Status 0: '),344

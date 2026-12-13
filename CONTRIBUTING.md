@@ -15,14 +15,8 @@ to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
 This repository contains two implementations of the same scheduling ideas. They are not
 equals, and one of them is frozen.
 
-| Path | What it is | New feature work? |
-|------|------------|-------------------|
-| `dio-serve/` | **The shipping product.** Python package `dio-serve` (v0.4.0) providing the `dio` CLI, the gateway, the scheduler, the MCP server, and the test suite. | **Yes - all new features go here.** |
-| `DIO/` | Legacy Go control plane (gRPC workers + gateway). Used for the original low-overhead control-plane research. | **No.** Frozen. Bug fixes only, and only if they cannot be done in `dio-serve/`. |
-
-If you are adding an engine adapter, a route, a config option, a metric, or a CLI flag, it
-belongs in `dio-serve/`. See `dio-serve/docs/ARCHITECTURE.md` section 7 for the full
-comparison.
+All code lives in `dio-serve/`: the `dio` CLI, the gateway, the scheduler, the MCP server and
+the test suite.
 
 ---
 

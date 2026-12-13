@@ -18,7 +18,6 @@ Fixes #<!-- issue number, or delete this line -->
 ## Which part of the project
 
 - [ ] `dio-serve/` Python product (the shipping package - all new features go here)
-- [ ] `DIO/` Go control plane (frozen - bug fixes only, explain why it cannot be done in `dio-serve/`)
 - [ ] Docs, config examples, or release metadata only
 
 ## How was this tested?
