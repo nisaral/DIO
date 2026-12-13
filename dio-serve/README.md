@@ -63,6 +63,9 @@ server:
 
 Environment variables with a `DIO_` prefix work too (`DIO_SLO_MS=8000`).
 
+DIO also serves `/v1/embeddings` (sent to the least busy engine) and Prometheus
+metrics at `/metrics`. Requests with the same `X-Session-ID` header stay together.
+
 ### Load shedding
 
 | Mode | Rejects (HTTP 503) when |

@@ -36,9 +36,9 @@ The demo runs three mock engines and slows the fastest one down mid-run:
                               After the slowdown
 | router           | mean latency | still sent to gpu-a | engine switches / session |
 |------------------|--------------|---------------------|---------------------------|
-| round-robin      |       791 ms |                 33% |                       7.3 |
-| sticky (ip_hash) |       738 ms |                 14% |                       0.0 |
-| DIO              |       642 ms |                 19% |                       3.3 |
+| round-robin      |       790 ms |                 33% |                       7.3 |
+| sticky (ip_hash) |       736 ms |                 14% |                       0.0 |
+| DIO              |       600 ms |                 12% |                       3.0 |
 ```
 
 These are mock engines: the table shows behaviour, not hardware performance.
@@ -46,7 +46,7 @@ These are mock engines: the table shows behaviour, not hardware performance.
 ## Use it
 
 ```bash
-dio serve                          # finds Ollama / vLLM / SGLang on this machine
+dio serve                          # finds Ollama, vLLM, SGLang, LM Studio, llama.cpp
 ```
 
 ```bash
@@ -69,12 +69,25 @@ Every response carries `X-DIO-Backend`, so you can see which server answered.
   case DIO is for. On a real T4 + A30 pair running vLLM it cut mean latency by 42%
   and p95 by 61% against round-robin (5 seeds, one request at a time, 3B model).
 - **Identical, idle servers:** expect no gain. Use round-robin.
+- **Against sticky routing and least-busy routing**, on simulated engines
+  (mean latency, DIO compared with the better of the two in each case):
+
+  | Engines        | Light load | Heavy load |
+  |----------------|------------|------------|
+  | all equal      |        -1% |        +2% |
+  | 1x / 2x / 3x   |       -26% |       -13% |
+  | one slows 6x   |       -11% |       -27% |
+
+  Negative is better for DIO. The default affinity setting was tuned on this
+  simulator, so read these as best-case. Run it with
+  `python benchmarks/sim_routing.py` in `dio-serve/`.
 
 ## What else it does
 
 - **Load shedding** with a latency budget: `--slo-ms 5000`. The `conformal` mode
   keeps the share of admitted requests that miss the budget near a target you choose.
 - **Multi-model routing** from a single `dio.yaml` (`dio init` writes one).
+- **Embeddings** (`/v1/embeddings`) and **Prometheus metrics** (`/metrics`).
 - **vLLM `/metrics`** (queue depth, KV cache) used when available.
 
 ## Docs
@@ -83,8 +96,9 @@ Every response carries `X-DIO-Backend`, so you can see which server answered.
 - [Architecture](dio-serve/docs/ARCHITECTURE.md) · [HTTP API](dio-serve/docs/API.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Good first issues](https://github.com/nisaral/DIO/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
-DIO has no built-in TLS and is open by default. Put it behind an authenticating
-reverse proxy before exposing it.
+DIO listens on this machine only unless you pass `--host 0.0.0.0`. It has no
+built-in TLS and asks for no key by default, so set `DIO_API_KEY` and put it behind
+an authenticating reverse proxy before exposing it.
 
 ## Research
 

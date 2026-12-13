@@ -148,7 +148,7 @@ S_w = \underbrace{\frac{Q_w}{B}\bar{t}_w}_{\text{wait}}
 | exec | learned latency |
 | tier | multi-model capability (hard block large→small) |
 | vram | soft pressure &lt; 4 GB free; hard block &lt; 2.4 GB + long prompt |
-| cache | prefix affinity (first 100 chars hash) |
+| cache | conversation affinity (session header or opening messages) |
 
 ### 4.3 Admission (goodput optimizer)
 
