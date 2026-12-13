@@ -138,7 +138,9 @@ def serve(
         "-c",
         help="Path to dio.yaml config file (auto-discovered if omitted)",
     ),
-    host: str = typer.Option("0.0.0.0", "--host"),
+    host: str = typer.Option(
+        "127.0.0.1", "--host", help="Address to listen on; 0.0.0.0 serves other machines"
+    ),
     port: int = typer.Option(8085, "--port", "-p"),
     strategy: str = typer.Option(
         "nlms",
@@ -237,7 +239,7 @@ def serve(
             backends = _parse_backends(backend, tier, vram) if backend else file_backends
         else:
             # Pass only what was typed, so DIO_* environment variables still apply.
-            values = {k: v for k, v in flags.items() if typed(k) or k in ("host", "port")}
+            values = {k: v for k, v in flags.items() if typed(k)}
             asked_for_admission = any(
                 typed(k) for k in ("slo_ms", "admission_mode")
             ) or any(k in os.environ for k in ("DIO_SLO_MS", "DIO_ADMISSION_MODE"))
@@ -294,6 +296,8 @@ def serve(
             title="DIO Serve",
         )
     )
+    if cfg.host in ("127.0.0.1", "localhost", "::1"):
+        console.print("[dim]Listening on this machine only. Use --host 0.0.0.0 (and DIO_API_KEY) to serve others.[/dim]")
     gw = DIOGateway(backends=backends, config=cfg, model_map=model_map)
     gw.run()
 

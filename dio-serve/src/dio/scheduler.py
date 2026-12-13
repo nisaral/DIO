@@ -586,6 +586,8 @@ class Scheduler:
         batch_size: float = 8.0,
         tier_mismatch_ms: float = 500.0,
         cache_bonus_ms: float = 200.0,
+        affinity_ratio: float = 0.75,
+        explore_every: int = 50,
         vram_soft_mb: float = 4096.0,
         vram_hard_mb: float = 2400.0,
         kv_cache_cost_ms: float = 800.0,
@@ -629,6 +631,10 @@ class Scheduler:
         self.batch_size = float(batch_size) if batch_size and float(batch_size) > 0 else 8.0
         self.tier_mismatch_ms = tier_mismatch_ms
         self.cache_bonus_ms = cache_bonus_ms
+        self.affinity_ratio = max(0.0, float(affinity_ratio))
+        self.explore_every = max(0, int(explore_every))
+        # worker_id -> value of admission.admitted when it was last chosen
+        self._last_picked: Dict[str, int] = {}
         self.vram_soft_mb = vram_soft_mb
         self.vram_hard_mb = vram_hard_mb
         self.kv_cache_cost_ms = kv_cache_cost_ms
@@ -885,6 +891,10 @@ class Scheduler:
         with self._lock:
             self._fail_streak[worker_id] = 0
 
+    @staticmethod
+    def _key_hash(key: str) -> int:
+        return int.from_bytes(hashlib.blake2b(key.encode("utf-8", "replace"), digest_size=8).digest(), "big")
+
     def _prefix_hash(self, text: str) -> int:
         # Longer prefix for multi-turn session affinity (session-ish).
         # blake2b rather than the builtin hash(): str hashing is salted per
@@ -895,6 +905,61 @@ class Scheduler:
             hashlib.blake2b(text[:256].encode("utf-8", "replace"), digest_size=8).digest(),
             "big",
         )
+
+    def _measured(self, tokens: int, use_rls: bool) -> List[Tuple[float, float]]:
+        """(predicted ms, average ms) of the healthy engines that have answered something."""
+        return [
+            (self.rls[w] if use_rls else p).estimate(tokens)
+            for w, p in self.predictors.items()
+            if p.healthy and p.update_count > 0
+        ]
+
+    def _adopt_peer_model(self, worker_id: str, e2e_ms: float, tokens: int) -> None:
+        """Let a rarely used engine take over the model of the best engine.
+
+        The learner moves only a little per sample, so an engine that started from the
+        cold-start priors (or from a slow first request, such as a model loading) can
+        look far slower than it is for a long time, and get no traffic to correct it.
+        When it answers as fast as the best engine is expected to, believe that.
+        """
+        pred = self.predictors.get(worker_id)
+        if pred is None or pred.frozen:
+            return
+        # Only from an engine with clearly more data: two new engines must not keep
+        # copying each other's half-learned models.
+        peers = [
+            p
+            for w, p in self.predictors.items()
+            if w != worker_id and p.healthy and p.update_count >= 4 * pred.update_count + 5
+        ]
+        if not peers:
+            return
+        best = min(peers, key=lambda p: p.estimate(tokens)[0])
+        expected = best.estimate(tokens)[0]
+        if e2e_ms <= 1.25 * expected < 1.25 * pred.estimate(tokens)[0]:
+            pred.fast_slope = best.fast_slope
+            pred.slow_slope = best.slow_slope
+            pred.intercept = best.intercept
+            pred.avg_latency = best.avg_latency
+
+    def _stale_candidate(
+        self, candidates: List[Tuple[float, str, RoutingDecision]]
+    ) -> Optional[Tuple[float, str, RoutingDecision]]:
+        """An idle engine nobody has chosen for ``explore_every`` decisions, if any.
+
+        An estimate is only corrected by traffic. Without this, one bad sample (a
+        model loading, a brief stall) can shut an engine out for good.
+        """
+        if not self.explore_every:
+            return None
+        now = self.admission.admitted
+        stale = [
+            c
+            for c in candidates
+            if self.predictors[c[1]].pending == 0
+            and now - self._last_picked.get(c[1], 0) >= self.explore_every
+        ]
+        return min(stale, key=lambda c: self._last_picked.get(c[1], 0), default=None)
 
     def _score(
         self,
@@ -931,6 +996,13 @@ class Scheduler:
             exec_ms, avg = self.rls[worker_id].estimate(tokens)
         else:
             exec_ms, avg = pred.estimate(tokens)
+        if pred.update_count == 0:
+            # Nothing is known about this engine yet. The cold-start prior can be far
+            # slower than a real engine, which would then never be tried: assume it
+            # is as good as the best one measured so far.
+            measured = self._measured(tokens, use_rls)
+            if measured:
+                exec_ms, avg = min(measured)
         if exec_ms >= 1e300 or math.isinf(exec_ms):
             return None, None, True
 
@@ -964,6 +1036,13 @@ class Scheduler:
             h = self._prefix_hash(prompt) if pkey is None else pkey
             if self.prefix_cache.get(h) == worker_id:
                 cache_bonus = self.cache_bonus_ms
+                if cache_bonus > 0 and self.affinity_ratio > 0:
+                    # A fixed bonus means nothing when requests take seconds. Scale it
+                    # with the fastest engine's service time (not this engine's, or a
+                    # slow engine would make itself stickier).
+                    measured = self._measured(tokens, use_rls)
+                    fastest = min(measured)[0] if measured else exec_ms
+                    cache_bonus = max(cache_bonus, self.affinity_ratio * fastest)
                 affinity_hit = True
 
         # Affinity/prefix bonuses are savings, not free time: a cached prefix
@@ -1020,6 +1099,7 @@ class Scheduler:
         tier: str = "small",
         tokens: Optional[int] = None,
         allowed_backends: Optional[List[str]] = None,
+        affinity_key: Optional[str] = None,
     ) -> Tuple[str, RoutingDecision]:
         """
         Select backend. Raises AdmissionError if no safe worker.
@@ -1114,7 +1194,8 @@ class Scheduler:
             all_scores: List[float] = []
             candidates: List[Tuple[float, str, RoutingDecision]] = []
             # One hash for the whole request (see _score).
-            pkey = self._prefix_hash(prompt)
+            # A conversation key (dio.affinity) is hashed whole; a bare prompt by its prefix.
+            pkey = self._prefix_hash(prompt) if affinity_key is None else self._key_hash(affinity_key)
 
             # Single pass: _score is pure, so the ranking pass and the
             # admission pass share one evaluation per backend instead of two.
@@ -1127,7 +1208,12 @@ class Scheduler:
                 any_candidate = True
                 all_scores.append(float(score))
                 candidates.append((float(score), wid, dec))
-                if score < best_score:
+                # On an exact tie prefer the engine we know least about.
+                if score < best_score or (
+                    score == best_score
+                    and best_id is not None
+                    and self.predictors[wid].update_count < self.predictors[best_id].update_count
+                ):
                     best_score = score
                     best_id = wid
                     best_dec = dec
@@ -1198,7 +1284,14 @@ class Scheduler:
                     retry_after_sec=retry,
                 )
 
+            # Refresh a neglected estimate, without moving a conversation for it.
+            if not best_dec.affinity_hit and not self._is_conformal():
+                stale = self._stale_candidate(candidates)
+                if stale:
+                    _, best_id, best_dec = stale
+
             self._mark_admitted(self.predictors[best_id])
+            self._last_picked[best_id] = self.admission.admitted
             self.prefix_cache[pkey] = best_id
             self.prefix_cache.move_to_end(pkey)
             while len(self.prefix_cache) > self.affinity_cache_size:
@@ -1282,6 +1375,7 @@ class Scheduler:
                     self.admission.conformal_misses += 1
             if success:
                 if worker_id in self.predictors:
+                    self._adopt_peer_model(worker_id, e2e_ms, tokens)
                     info = self.predictors[worker_id].update(e2e_ms, tokens, inflight)
                     if worker_id in self.rls:
                         self.rls[worker_id].update(e2e_ms, tokens)
@@ -1373,4 +1467,5 @@ class Scheduler:
             self.affinity_hits = 0
             self.affinity_evictions = 0
             self.prefix_cache.clear()
+            self._last_picked.clear()
             self._fail_streak.clear()

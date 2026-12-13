@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, Optional
+from typing import TYPE_CHECKING, List, Literal, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -52,6 +52,12 @@ class DIOConfig(BaseSettings):
     # Cost coefficients (paper defaults)
     tier_mismatch_ms: float = 500.0
     cache_bonus_ms: float = 200.0  # session/prefix affinity bonus (headline for multi-turn)
+    # The bonus is at least this share of the fastest engine's predicted service time,
+    # so stickiness survives when requests take seconds. 0 keeps the fixed bonus only.
+    affinity_ratio: float = 0.75
+    # Send one request to an idle engine that has not been chosen for this many
+    # decisions, so that an out-of-date estimate gets corrected. 0 never does.
+    explore_every: int = 50
     # Bound on the prefix->worker LRU that implements session affinity. Too small
     # and a busy gateway evicts prefixes before their next turn arrives (affinity
     # hit rate collapses); the default holds ~2048 concurrent sessions.
@@ -98,7 +104,8 @@ class DIOConfig(BaseSettings):
     use_tokenizer: bool = True
 
     # Proxy
-    host: str = "0.0.0.0"
+    # This machine only by default. Set 0.0.0.0 to serve other machines (and set api_key).
+    host: str = "127.0.0.1"
     port: int = 8085
     request_timeout_s: float = 300.0
     health_interval_s: float = 5.0
@@ -133,6 +140,9 @@ class DIOConfig(BaseSettings):
     # plane, not an auth layer, and most deployments terminate auth in front of
     # it. Turn it on when DIO is the only thing listening on the port.
     data_plane_auth: bool = False
+    # Web pages allowed to call DIO from a browser, besides pages on this machine.
+    # Exact origins such as "https://chat.example.com"; "*" allows every site.
+    cors_origins: List[str] = []
 
     # Observability
     log_decisions: bool = True

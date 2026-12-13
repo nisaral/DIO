@@ -32,6 +32,7 @@ Load with::
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -241,6 +242,10 @@ def load_config_file(
         config_kwargs["ablation"] = sched["ablation"]
     if sched.get("cache_bonus_ms") is not None:
         config_kwargs["cache_bonus_ms"] = float(sched["cache_bonus_ms"])
+    if sched.get("affinity_ratio") is not None:
+        config_kwargs["affinity_ratio"] = float(sched["affinity_ratio"])
+    if sched.get("explore_every") is not None:
+        config_kwargs["explore_every"] = int(sched["explore_every"])
     if sched.get("affinity_cache_size") is not None:
         config_kwargs["affinity_cache_size"] = int(sched["affinity_cache_size"])
     if sched.get("learner_robust") is not None:
@@ -287,6 +292,9 @@ def load_config_file(
     if sched.get("tokenizer"):
         config_kwargs["tokenizer_name"] = sched["tokenizer"]
         config_kwargs["use_tokenizer"] = True
+
+    if security.get("cors_origins") is not None:
+        config_kwargs["cors_origins"] = list(security["cors_origins"])
 
     cfg = DIOConfig(**config_kwargs)
 
@@ -339,6 +347,7 @@ scheduler:
   nlms_mode: dual       # dual | single
   engine_metrics: true  # scrape vLLM /metrics for KV-cache-aware routing
   cache_bonus_ms: 200   # session affinity bonus for multi-turn
+  affinity_ratio: 0.75  # ...or this share of service time, if larger
   affinity_cache_size: 2048  # how many session prefixes stay pinned in the LRU
 
 admission:
@@ -347,90 +356,59 @@ admission:
   percentile: 95        # for empirical / strict mode
 
 server:
-  host: 0.0.0.0
+  host: 127.0.0.1       # 0.0.0.0 to serve other machines; set DIO_API_KEY then
   port: 8085
   timeout: 300          # request timeout (s)
 """
 
 
-async def detect_local_backends(timeout: float = 0.8) -> List[Dict[str, Any]]:
+# (id, port, engine, tier) for the ports local engines usually listen on.
+_LOCAL_ENGINES = (
+    ("ollama-local", 11434, "ollama", "small"),
+    ("vllm-primary", 8000, "vllm", "large"),
+    ("vllm-secondary", 8001, "vllm", "large"),
+    ("sglang-local", 30000, "sglang", "large"),
+    ("lmstudio-local", 1234, "openai", "small"),
+    ("llamacpp-local", 8080, "openai", "small"),
+)
+
+
+async def detect_local_backends(timeout: float = 5.0) -> List[Dict[str, Any]]:
     """
-    Probe standard local ports for running inference engines (Ollama, vLLM, SGLang).
+    Probe the usual local ports for inference engines.
     Returns a list of dicts describing discovered backends and their loaded models.
+
+    ``timeout`` is how long a listening engine may take to list its models (some are
+    slow on the first call). A port with nothing on it is given up after 0.5 s, and
+    all ports are probed at once.
     """
     import httpx
 
-    discovered: List[Dict[str, Any]] = []
+    async def probe(client, backend_id: str, port: int, engine: str, tier: str):
+        url = f"http://127.0.0.1:{port}"
+        path, key = ("/api/tags", "models") if engine == "ollama" else ("/v1/models", "data")
+        try:
+            resp = await client.get(url + path)
+            # Ports like 8000 and 8080 host all sorts of things: require a model list.
+            entries = resp.json()[key] if resp.status_code == 200 else None
+            if not isinstance(entries, list):
+                return None
+            models = [m.get("name") or m.get("model") or m.get("id") for m in entries]
+        except Exception:
+            return None
+        fallback = "llama3" if engine == "ollama" else "default"
+        return {
+            "id": backend_id,
+            "url": url,
+            "tier": tier,
+            "engine": engine,
+            "models": [m for m in models if m] or [fallback],
+        }
 
-    # 1. Ollama (port 11434)
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get("http://127.0.0.1:11434/api/tags")
-            if resp.status_code == 200:
-                data = resp.json()
-                models = [m.get("name") or m.get("model") for m in data.get("models", [])]
-                discovered.append({
-                    "id": "ollama-local",
-                    "url": "http://127.0.0.1:11434",
-                    "tier": "small",
-                    "engine": "ollama",
-                    "models": [m for m in models if m] or ["llama3"],
-                })
-    except Exception:
-        pass
-
-    # 2. vLLM / OpenAI on port 8000
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get("http://127.0.0.1:8000/v1/models")
-            if resp.status_code == 200:
-                data = resp.json()
-                models = [m.get("id") for m in data.get("data", [])]
-                discovered.append({
-                    "id": "vllm-primary",
-                    "url": "http://127.0.0.1:8000",
-                    "tier": "large",
-                    "engine": "vllm",
-                    "models": [m for m in models if m] or ["default"],
-                })
-    except Exception:
-        pass
-
-    # 3. vLLM / OpenAI on port 8001 (secondary GPU)
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get("http://127.0.0.1:8001/v1/models")
-            if resp.status_code == 200:
-                data = resp.json()
-                models = [m.get("id") for m in data.get("data", [])]
-                discovered.append({
-                    "id": "vllm-secondary",
-                    "url": "http://127.0.0.1:8001",
-                    "tier": "large",
-                    "engine": "vllm",
-                    "models": [m for m in models if m] or ["default"],
-                })
-    except Exception:
-        pass
-
-    # 4. SGLang on port 30000
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get("http://127.0.0.1:30000/v1/models")
-            if resp.status_code == 200:
-                data = resp.json()
-                models = [m.get("id") for m in data.get("data", [])]
-                discovered.append({
-                    "id": "sglang-local",
-                    "url": "http://127.0.0.1:30000",
-                    "tier": "large",
-                    "engine": "sglang",
-                    "models": [m for m in models if m] or ["default"],
-                })
-    except Exception:
-        pass
-
-    return discovered
+    limits = httpx.Timeout(timeout, connect=min(0.5, timeout))
+    async with httpx.AsyncClient(timeout=limits, trust_env=False) as client:
+        found = await asyncio.gather(*(probe(client, *spec) for spec in _LOCAL_ENGINES))
+    return [f for f in found if f]
 
 
 def generate_detected_config(discovered: List[Dict[str, Any]]) -> str:
@@ -462,6 +440,7 @@ def generate_detected_config(discovered: List[Dict[str, Any]]) -> str:
         "  nlms_mode: dual       # dual | single",
         "  engine_metrics: true  # scrape vLLM /metrics for KV-cache-aware routing",
         "  cache_bonus_ms: 200   # session affinity bonus for multi-turn",
+        "  affinity_ratio: 0.75  # ...or this share of service time, if larger",
         "  affinity_cache_size: 2048  # pinned session prefixes in the LRU",
         "",
         "admission:",
@@ -470,7 +449,7 @@ def generate_detected_config(discovered: List[Dict[str, Any]]) -> str:
         "  percentile: 95        # for empirical / strict mode",
         "",
         "server:",
-        "  host: 0.0.0.0",
+        "  host: 127.0.0.1       # 0.0.0.0 to serve other machines; set DIO_API_KEY then",
         "  port: 8085",
         "  timeout: 300          # request timeout (s)",
         "",

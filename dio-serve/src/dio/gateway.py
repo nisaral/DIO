@@ -15,7 +15,9 @@ import ipaddress
 import json
 import logging
 import time
+from collections import Counter
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlsplit
 
@@ -26,12 +28,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from dio import prometheus
 from dio._version import __version__
+from dio.affinity import affinity_key
 from dio.backends import Backend, BackendPool, tgi_generate_to_openai_chat
 from dio.config import DIOConfig, ablation_from_name
 from dio.scheduler import AdmissionError, Scheduler
 
 log = logging.getLogger("dio.gateway")
+
+# The caller's session header for the request being handled, if it sent one.
+_session_id: ContextVar[Optional[str]] = ContextVar("dio_session_id", default=None)
 
 
 def _extract_prompt(body: Dict[str, Any]) -> str:
@@ -221,7 +228,7 @@ def _estimate_tokens_heuristic(prompt: str, body: Dict[str, Any]) -> int:
 #: be reachable without credentials when an API key is configured.
 def _is_admin_path(path: str) -> bool:
     """Exact /debug or a /debug/ subtree -- not any path merely starting with it."""
-    return path == "/debug" or path.startswith("/debug/")
+    return path in ("/debug", "/metrics") or path.startswith("/debug/")
 
 
 def _is_local_request(request: Request) -> bool:
@@ -354,6 +361,9 @@ class DIOGateway:
             abl.single_timescale = True
 
         self.pool = BackendPool(backends or [])
+        # Embeddings in flight and served, per backend (see _proxy_embeddings).
+        self._embedding_load: Counter = Counter()
+        self._embedding_served: Counter = Counter()
         # Multi-model routing: model_name -> [backend_ids]
         self.model_map: Dict[str, List[str]] = model_map or {}
         self.scheduler = Scheduler(
@@ -372,6 +382,8 @@ class DIOGateway:
             batch_size=cfg.batch_size,
             tier_mismatch_ms=cfg.tier_mismatch_ms,
             cache_bonus_ms=cfg.cache_bonus_ms,
+            affinity_ratio=cfg.affinity_ratio,
+            explore_every=cfg.explore_every,
             affinity_cache_size=cfg.affinity_cache_size,
             vram_soft_mb=cfg.vram_soft_limit_mb,
             vram_hard_mb=cfg.vram_hard_limit_mb,
@@ -491,9 +503,11 @@ class DIOGateway:
             version=__version__,
             lifespan=lifespan,
         )
+        # Browsers: pages served from this machine, plus any origins listed in the config.
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=["*"],
+            allow_origins=list(self.config.cors_origins),
+            allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?",
             allow_methods=["*"],
             allow_headers=["*"],
         )
@@ -510,6 +524,7 @@ class DIOGateway:
             front of it. It stays off by default because DIO is a control plane,
             not an auth layer.
             """
+            _session_id.set(request.headers.get("x-session-id") or request.headers.get("x-dio-session"))
             key = self.config.api_key
             path = request.url.path
             guard_admin = bool(
@@ -671,6 +686,29 @@ class DIOGateway:
             if body.get("stream"):
                 return await self._proxy_stream(body, path="completions", tier=tier, allowed_backends=allowed)
             return await self._proxy_json(body, path="completions", tier=tier, allowed_backends=allowed)
+
+        @app.post("/v1/embeddings")
+        async def embeddings(body: Dict[str, Any] = Body(...)):
+            if not body.get("input"):
+                return _openai_error(
+                    "'input' is required", 400, "invalid_request_error", "invalid_body"
+                )
+            model_hint = str(body.get("model") or "")
+            allowed = self._resolve_model_backends(model_hint)
+            if allowed is not None and not allowed:
+                return _openai_error(
+                    f"The model '{model_hint}' does not exist.",
+                    404,
+                    "invalid_request_error",
+                    "model_not_found",
+                )
+            return await self._proxy_embeddings(body, allowed)
+
+        @app.get("/metrics")
+        async def prometheus_metrics():
+            return Response(
+                prometheus.render(self.scheduler.metrics()), media_type=prometheus.CONTENT_TYPE
+            )
 
         # Ollama Native Adapter endpoints (/api/*)
         @app.get("/api/version")
@@ -1124,23 +1162,87 @@ class DIOGateway:
                 log.exception("metrics loop error")
             await asyncio.sleep(interval)
 
+    async def _probe_backends(self, client: httpx.AsyncClient) -> None:
+        """Probe every backend at once; log only when one goes down or comes back."""
+        backends = self.pool.list()
+        results = await asyncio.gather(*(self.pool.probe_health(client, b.id) for b in backends))
+        for b, ok in zip(backends, results):
+            was_ok = self.scheduler.workers_health().get(b.id, True)
+            self.scheduler.set_healthy(b.id, ok)
+            if was_ok and not ok:
+                log.warning("Backend unhealthy: %s (%s)", b.id, b.base_url)
+            elif ok and not was_ok:
+                log.info("Backend healthy again: %s (%s)", b.id, b.base_url)
+
     async def _health_loop(self) -> None:
         """Background health probes — mark dead engines unhealthy."""
-        import asyncio
-
         while True:
             try:
-                client = self._http()
-                for b in self.pool.list():
-                    ok = await self.pool.probe_health(client, b.id)
-                    self.scheduler.set_healthy(b.id, ok)
-                    if not ok:
-                        log.warning("Backend unhealthy: %s (%s)", b.id, b.base_url)
+                await self._probe_backends(self._http())
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.exception("health loop error")
             await asyncio.sleep(max(2.0, self.config.health_interval_s))
+
+    async def _proxy_embeddings(
+        self, body: Dict[str, Any], allowed_backends: Optional[List[str]]
+    ) -> Response:
+        """Send an embeddings request to the least busy engine.
+
+        It does not go through ``Scheduler.pick``: embedding latencies are a different
+        population from generation latencies and would distort the learned model.
+        """
+        healthy = self.scheduler.workers_health()
+        candidates = sorted(
+            (
+                b
+                for b in self.pool.list()
+                if b.api_style != "tgi_generate"
+                and healthy.get(b.id, True)
+                and (allowed_backends is None or b.id in allowed_backends)
+            ),
+            key=lambda b: (
+                self.scheduler.predictors[b.id].pending + self._embedding_load[b.id],
+                self._embedding_served[b.id],
+            ),
+        )
+        for backend in candidates:
+            payload = dict(body)
+            if backend.model:
+                payload["model"] = backend.model
+            self._embedding_load[backend.id] += 1
+            try:
+                resp = await self._http().post(
+                    backend.embeddings_url(),
+                    json=payload,
+                    headers=backend.auth_headers(),
+                    timeout=backend.timeout_s or self.config.request_timeout_s,
+                )
+            except httpx.ConnectError:
+                self.scheduler.note_failure(backend.id)
+                continue  # nothing was sent, so another engine can take it
+            except httpx.HTTPError as e:
+                self.scheduler.note_failure(backend.id)
+                return _openai_error(
+                    f"upstream request failed: {type(e).__name__}", 502, "upstream_error", "bad_gateway"
+                )
+            finally:
+                self._embedding_load[backend.id] -= 1
+            self._embedding_served[backend.id] += 1
+            if resp.status_code >= 500:
+                self.scheduler.note_failure(backend.id)
+            else:
+                self.scheduler.note_success(backend.id)
+            return Response(
+                resp.content,
+                status_code=resp.status_code,
+                media_type=resp.headers.get("content-type", "application/json"),
+                headers={"X-DIO-Backend": backend.id},
+            )
+        return _openai_error(
+            "no backend is available for embeddings", 503, "upstream_error", "service_unavailable"
+        )
 
     async def _proxy_json(
         self, body: Dict[str, Any], path: str, tier: str, allowed_backends: Optional[List[str]] = None
@@ -1150,7 +1252,8 @@ class DIOGateway:
         client = self._http()
 
         try:
-            worker_id, decision = self.scheduler.pick(prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends)
+            worker_id, decision = self.scheduler.pick(prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends,
+                                                      affinity_key=affinity_key(body, _session_id.get()))
         except AdmissionError as e:
             return JSONResponse(
                 status_code=503,
@@ -1287,7 +1390,8 @@ class DIOGateway:
 
         try:
             worker_id, decision = self.scheduler.pick(
-                prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends
+                prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends,
+                affinity_key=affinity_key(body, _session_id.get()),
             )
         except AdmissionError as e:
             # ``except ... as e`` unbinds ``e`` once this block exits, but the
@@ -1438,7 +1542,8 @@ class DIOGateway:
 
         try:
             worker_id, decision = self.scheduler.pick(
-                prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends
+                prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends,
+                affinity_key=affinity_key(body, _session_id.get()),
             )
         except AdmissionError as e:
             message = str(e)
