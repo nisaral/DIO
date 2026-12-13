@@ -497,9 +497,11 @@ class DIOGateway:
             version=__version__,
             lifespan=lifespan,
         )
+        # Browsers: pages served from this machine, plus any origins listed in the config.
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=["*"],
+            allow_origins=list(self.config.cors_origins),
+            allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?",
             allow_methods=["*"],
             allow_headers=["*"],
         )

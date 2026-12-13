@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, Optional
+from typing import TYPE_CHECKING, List, Literal, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -101,7 +101,8 @@ class DIOConfig(BaseSettings):
     use_tokenizer: bool = True
 
     # Proxy
-    host: str = "0.0.0.0"
+    # This machine only by default. Set 0.0.0.0 to serve other machines (and set api_key).
+    host: str = "127.0.0.1"
     port: int = 8085
     request_timeout_s: float = 300.0
     health_interval_s: float = 5.0
@@ -136,6 +137,9 @@ class DIOConfig(BaseSettings):
     # plane, not an auth layer, and most deployments terminate auth in front of
     # it. Turn it on when DIO is the only thing listening on the port.
     data_plane_auth: bool = False
+    # Web pages allowed to call DIO from a browser, besides pages on this machine.
+    # Exact origins such as "https://chat.example.com"; "*" allows every site.
+    cors_origins: List[str] = []
 
     # Observability
     log_decisions: bool = True

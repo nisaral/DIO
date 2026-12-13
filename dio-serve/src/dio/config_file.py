@@ -290,6 +290,9 @@ def load_config_file(
         config_kwargs["tokenizer_name"] = sched["tokenizer"]
         config_kwargs["use_tokenizer"] = True
 
+    if security.get("cors_origins") is not None:
+        config_kwargs["cors_origins"] = list(security["cors_origins"])
+
     cfg = DIOConfig(**config_kwargs)
 
     log.info(
@@ -350,7 +353,7 @@ admission:
   percentile: 95        # for empirical / strict mode
 
 server:
-  host: 0.0.0.0
+  host: 127.0.0.1       # 0.0.0.0 to serve other machines; set DIO_API_KEY then
   port: 8085
   timeout: 300          # request timeout (s)
 """
@@ -474,7 +477,7 @@ def generate_detected_config(discovered: List[Dict[str, Any]]) -> str:
         "  percentile: 95        # for empirical / strict mode",
         "",
         "server:",
-        "  host: 0.0.0.0",
+        "  host: 127.0.0.1       # 0.0.0.0 to serve other machines; set DIO_API_KEY then",
         "  port: 8085",
         "  timeout: 300          # request timeout (s)",
         "",

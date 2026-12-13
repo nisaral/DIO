@@ -49,6 +49,7 @@ backends:
 scheduler:
   strategy: nlms          # nlms | rls | ewma | static | round_robin | least_loaded
   cache_bonus_ms: 200     # keep a conversation on the server that has its prefix
+  affinity_ratio: 0.75    # ...or this share of service time, if larger
   engine_metrics: true    # read vLLM /metrics when available
 
 admission:
@@ -56,7 +57,7 @@ admission:
   slo_ms: 30000
 
 server:
-  host: 0.0.0.0
+  host: 127.0.0.1         # 0.0.0.0 to serve other machines; set DIO_API_KEY then
   port: 8085
 ```
 
@@ -118,6 +119,13 @@ change DIO (such as adding a backend) are accepted only from the same machine an
 not from other websites. Set `DIO_API_KEY` to protect all of `/debug/*`, add
 `security.data_plane_auth: true` to protect `/v1/*` and `/api/*`, and put DIO
 behind a TLS-terminating proxy before exposing it.
+
+DIO listens on this machine only (`127.0.0.1`) unless you pass `--host 0.0.0.0`.
+Browsers may call it from pages served on this machine; list any other origins
+under `security.cors_origins`.
+
+A conversation stays on one server using, in order: an `X-Session-ID` header, the
+OpenAI `prompt_cache_key` field, or the messages up to the first user message.
 
 ## Limits
 
