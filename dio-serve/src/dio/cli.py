@@ -158,7 +158,7 @@ def serve(
     tokenizer: str = typer.Option(
         "",
         "--tokenizer",
-        help="HF tokenizer name for token feature (default: heuristic ⌊len/4⌋)",
+        help="HF tokenizer name for token feature (default: heuristic len/4)",
     ),
     engine_metrics: bool = typer.Option(
         True,

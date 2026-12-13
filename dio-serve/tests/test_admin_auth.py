@@ -83,3 +83,39 @@ def test_api_key_read_from_env(monkeypatch):
 
     monkeypatch.setenv("DIO_API_KEY", "from-env")
     assert DIOConfig().api_key == "from-env"
+
+
+def _client_from(gw: DIOGateway, ip: str) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=gw.app, client=(ip, 50000))
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+NEW_BACKEND = {"id": "extra", "base_url": "http://127.0.0.1:19012"}
+
+
+@pytest.mark.asyncio
+async def test_without_a_key_other_machines_cannot_change_dio():
+    gw = _gateway()
+    async with _client_from(gw, "10.0.0.5") as client:
+        assert (await client.post("/debug/backends", json=NEW_BACKEND)).status_code == 403
+        assert (await client.post("/debug/reset_stats")).status_code == 403
+        assert (await client.get("/debug/metrics")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_without_a_key_other_websites_cannot_change_dio():
+    gw = _gateway()
+    async with _client_from(gw, "127.0.0.1") as client:
+        for origin in ("https://evil.example", "null"):
+            r = await client.post("/debug/backends", json=NEW_BACKEND, headers={"Origin": origin})
+            assert r.status_code == 403
+        local = await client.post("/debug/backends", json=NEW_BACKEND, headers={"Origin": "http://localhost:8085"})
+        assert local.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_key_still_allows_remote_changes():
+    gw = _gateway(api_key="s3cret")
+    async with _client_from(gw, "10.0.0.5") as client:
+        r = await client.post("/debug/backends", json=NEW_BACKEND, headers={"Authorization": "Bearer s3cret"})
+        assert r.status_code == 200

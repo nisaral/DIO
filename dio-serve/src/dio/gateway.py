@@ -11,11 +11,13 @@ OpenAI SDK ``base_url`` at DIO; DIO picks a backend and forwards the request.
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -220,6 +222,19 @@ def _estimate_tokens_heuristic(prompt: str, body: Dict[str, Any]) -> int:
 def _is_admin_path(path: str) -> bool:
     """Exact /debug or a /debug/ subtree -- not any path merely starting with it."""
     return path == "/debug" or path.startswith("/debug/")
+
+
+def _is_local_request(request: Request) -> bool:
+    """True when the caller is on this machine and is not a web page from another site."""
+    origin = request.headers.get("origin")
+    if origin is not None and urlsplit(origin).hostname not in ("localhost", "127.0.0.1", "::1"):
+        return False
+    host = request.client.host if request.client else ""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True  # no network address to judge (unix socket, in-process test client)
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
 
 
 def _is_data_plane_path(path: str) -> bool:
@@ -518,6 +533,26 @@ class DIOGateway:
                         },
                         headers={"WWW-Authenticate": "Bearer"},
                     )
+            # Without a key, changes under /debug/ are for this machine only. Otherwise anyone
+            # who can reach the port, or any web page (CORS is open), could add a backend
+            # and receive every prompt.
+            elif (
+                not key
+                and self.config.protect_debug
+                and _is_admin_path(path)
+                and request.method not in ("GET", "HEAD", "OPTIONS")
+                and not _is_local_request(request)
+            ):
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "error": {
+                            "message": "set DIO_API_KEY to change DIO from another machine or website",
+                            "type": "dio_forbidden",
+                            "code": "forbidden",
+                        }
+                    },
+                )
             # Refuse an oversized body from its declared length, before the JSON
             # is buffered and parsed. Real clients send Content-Length; a chunked
             # upload skips this check and is still caught by prompt_chars_cap.
@@ -1345,7 +1380,7 @@ class DIOGateway:
                 self.scheduler.note_failure(worker_id)
                 payload = {
                     "error": {
-                        "message": f"upstream stream failed: {e}",
+                        "message": f"upstream stream failed: {type(e).__name__}: {e}",
                         "type": "dio_stream_error",
                     }
                 }
@@ -1644,7 +1679,7 @@ class DIOGateway:
                 log.warning("Backend %s stream aborted: %s", worker_id, e)
                 self.scheduler.note_failure(worker_id)
                 yield (
-                    json.dumps({"error": f"upstream stream failed: {e}", "done": True}) + "\n"
+                    json.dumps({"error": f"upstream stream failed: {type(e).__name__}: {e}", "done": True}) + "\n"
                 ).encode("utf-8")
             finally:
                 e2e_ms = (time.perf_counter() - t0) * 1000.0

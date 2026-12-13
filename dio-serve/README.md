@@ -113,7 +113,9 @@ Tools: `dio_get_models`, `dio_predict_latency`, `dio_route_prompt`, `dio_cluster
 | `/debug/admission` | rejections and SLO tracking |
 | `/debug/workers`, `/debug/engine`, `/debug/affinity` | backend health, scraped metrics, stickiness |
 
-Everything is open by default. Set `DIO_API_KEY` to protect `/debug/*`, add
+Without a key, the read-only views above and inference are open, while calls that
+change DIO (such as adding a backend) are accepted only from the same machine and
+not from other websites. Set `DIO_API_KEY` to protect all of `/debug/*`, add
 `security.data_plane_auth: true` to protect `/v1/*` and `/api/*`, and put DIO
 behind a TLS-terminating proxy before exposing it.
 
