@@ -24,9 +24,7 @@ async def test_detects_lm_studio_and_ignores_unrelated_web_servers(monkeypatch):
         raise httpx.ConnectError("refused", request=request)
 
     real = httpx.AsyncClient
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
-    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     found = await detect_local_backends()
     assert [(f["id"], f["models"]) for f in found] == [("lmstudio-local", ["qwen"])]
 

@@ -20,7 +20,9 @@ def test_sessions_that_share_a_long_system_prompt_get_different_keys():
 
 
 def test_key_is_stable_across_turns():
-    assert affinity_key(chat("fix the parser")) == affinity_key(chat("fix the parser", "now add a test", "run it"))
+    assert affinity_key(chat("fix the parser")) == affinity_key(
+        chat("fix the parser", "now add a test", "run it")
+    )
 
 
 def test_an_explicit_session_id_wins():

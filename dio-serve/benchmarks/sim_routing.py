@@ -8,6 +8,7 @@ policies and catch routing bugs, not to predict real latencies.
     python benchmarks/sim_routing.py               # the standard table
     python benchmarks/sim_routing.py --seeds 3     # quicker
 """
+
 from __future__ import annotations
 
 import argparse
@@ -50,7 +51,9 @@ class Engine:
         return self.speed * work * (1.0 + BATCH_PENALTY * self.active)
 
 
-def simulate(policy: str, speeds, *, slots=4, sessions=12, turns=8, slow_factor=1.0, seed=0, **options) -> dict:
+def simulate(
+    policy: str, speeds, *, slots=4, sessions=12, turns=8, slow_factor=1.0, seed=0, **options
+) -> dict:
     """One run. ``slow_factor`` > 1 slows the first engine after a third of the requests."""
     rng = random.Random(seed)
     engines = {f"e{i}": Engine(s, slots) for i, s in enumerate(speeds)}
@@ -64,8 +67,13 @@ def simulate(policy: str, speeds, *, slots=4, sessions=12, turns=8, slow_factor=
 
     events: list = []  # (time, order, kind, payload)
     order = itertools.count()
-    history = {s: [{"role": "system", "content": SYSTEM},
-                   {"role": "user", "content": f"Task {seed}-{s}: fix the failing test."}] for s in range(sessions)}
+    history = {
+        s: [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": f"Task {seed}-{s}: fix the failing test."},
+        ]
+        for s in range(sessions)
+    }
     for s in range(sessions):
         heapq.heappush(events, (rng.uniform(0, 500), next(order), "send", s))
 
@@ -117,8 +125,10 @@ def simulate(policy: str, speeds, *, slots=4, sessions=12, turns=8, slow_factor=
                 start(wid, engine.queue.popleft(), now)
             turn = len(chosen[session])
             if turn < turns:
-                history[session] += [{"role": "assistant", "content": "Done. " * 20},
-                                     {"role": "user", "content": f"Step {turn}: run the tests again."}]
+                history[session] += [
+                    {"role": "assistant", "content": "Done. " * 20},
+                    {"role": "user", "content": f"Step {turn}: run the tests again."},
+                ]
                 heapq.heappush(events, (now + rng.uniform(100, 1500), next(order), "send", session))
 
     latencies.sort()
@@ -145,7 +155,9 @@ def run(seeds: int = 10) -> dict:
     for (scenario, kwargs), (load, sessions) in itertools.product(SCENARIOS.items(), LOADS.items()):
         for policy in POLICIES:
             runs = [simulate(policy, sessions=sessions, seed=s, **kwargs) for s in range(seeds)]
-            table[scenario, load, policy] = {k: statistics.fmean(r[k] for r in runs) for k in ("mean", "p95", "switches")}
+            table[scenario, load, policy] = {
+                k: statistics.fmean(r[k] for r in runs) for k in ("mean", "p95", "switches")
+            }
     return table
 
 
