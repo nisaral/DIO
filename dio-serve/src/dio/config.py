@@ -52,6 +52,9 @@ class DIOConfig(BaseSettings):
     # Cost coefficients (paper defaults)
     tier_mismatch_ms: float = 500.0
     cache_bonus_ms: float = 200.0  # session/prefix affinity bonus (headline for multi-turn)
+    # The bonus is at least this share of the fastest engine's predicted service time,
+    # so stickiness survives when requests take seconds. 0 keeps the fixed bonus only.
+    affinity_ratio: float = 0.75
     # Bound on the prefix->worker LRU that implements session affinity. Too small
     # and a busy gateway evicts prefixes before their next turn arrives (affinity
     # hit rate collapses); the default holds ~2048 concurrent sessions.

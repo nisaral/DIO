@@ -586,6 +586,7 @@ class Scheduler:
         batch_size: float = 8.0,
         tier_mismatch_ms: float = 500.0,
         cache_bonus_ms: float = 200.0,
+        affinity_ratio: float = 0.75,
         vram_soft_mb: float = 4096.0,
         vram_hard_mb: float = 2400.0,
         kv_cache_cost_ms: float = 800.0,
@@ -629,6 +630,7 @@ class Scheduler:
         self.batch_size = float(batch_size) if batch_size and float(batch_size) > 0 else 8.0
         self.tier_mismatch_ms = tier_mismatch_ms
         self.cache_bonus_ms = cache_bonus_ms
+        self.affinity_ratio = max(0.0, float(affinity_ratio))
         self.vram_soft_mb = vram_soft_mb
         self.vram_hard_mb = vram_hard_mb
         self.kv_cache_cost_ms = kv_cache_cost_ms
@@ -885,6 +887,10 @@ class Scheduler:
         with self._lock:
             self._fail_streak[worker_id] = 0
 
+    @staticmethod
+    def _key_hash(key: str) -> int:
+        return int.from_bytes(hashlib.blake2b(key.encode("utf-8", "replace"), digest_size=8).digest(), "big")
+
     def _prefix_hash(self, text: str) -> int:
         # Longer prefix for multi-turn session affinity (session-ish).
         # blake2b rather than the builtin hash(): str hashing is salted per
@@ -964,6 +970,16 @@ class Scheduler:
             h = self._prefix_hash(prompt) if pkey is None else pkey
             if self.prefix_cache.get(h) == worker_id:
                 cache_bonus = self.cache_bonus_ms
+                if cache_bonus > 0 and self.affinity_ratio > 0:
+                    # A fixed bonus means nothing when requests take seconds. Scale it
+                    # with the fastest engine's service time (not this engine's, or a
+                    # slow engine would make itself stickier).
+                    fastest = min(
+                        (self.rls[w] if use_rls else p).estimate(tokens)[0]
+                        for w, p in self.predictors.items()
+                        if p.healthy
+                    )
+                    cache_bonus = max(cache_bonus, self.affinity_ratio * fastest)
                 affinity_hit = True
 
         # Affinity/prefix bonuses are savings, not free time: a cached prefix
@@ -1020,6 +1036,7 @@ class Scheduler:
         tier: str = "small",
         tokens: Optional[int] = None,
         allowed_backends: Optional[List[str]] = None,
+        affinity_key: Optional[str] = None,
     ) -> Tuple[str, RoutingDecision]:
         """
         Select backend. Raises AdmissionError if no safe worker.
@@ -1114,7 +1131,8 @@ class Scheduler:
             all_scores: List[float] = []
             candidates: List[Tuple[float, str, RoutingDecision]] = []
             # One hash for the whole request (see _score).
-            pkey = self._prefix_hash(prompt)
+            # A conversation key (dio.affinity) is hashed whole; a bare prompt by its prefix.
+            pkey = self._prefix_hash(prompt) if affinity_key is None else self._key_hash(affinity_key)
 
             # Single pass: _score is pure, so the ranking pass and the
             # admission pass share one evaluation per backend instead of two.

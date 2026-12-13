@@ -16,6 +16,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlsplit
 
@@ -27,11 +28,15 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from dio._version import __version__
+from dio.affinity import affinity_key
 from dio.backends import Backend, BackendPool, tgi_generate_to_openai_chat
 from dio.config import DIOConfig, ablation_from_name
 from dio.scheduler import AdmissionError, Scheduler
 
 log = logging.getLogger("dio.gateway")
+
+# The caller's session header for the request being handled, if it sent one.
+_session_id: ContextVar[Optional[str]] = ContextVar("dio_session_id", default=None)
 
 
 def _extract_prompt(body: Dict[str, Any]) -> str:
@@ -372,6 +377,7 @@ class DIOGateway:
             batch_size=cfg.batch_size,
             tier_mismatch_ms=cfg.tier_mismatch_ms,
             cache_bonus_ms=cfg.cache_bonus_ms,
+            affinity_ratio=cfg.affinity_ratio,
             affinity_cache_size=cfg.affinity_cache_size,
             vram_soft_mb=cfg.vram_soft_limit_mb,
             vram_hard_mb=cfg.vram_hard_limit_mb,
@@ -510,6 +516,7 @@ class DIOGateway:
             front of it. It stays off by default because DIO is a control plane,
             not an auth layer.
             """
+            _session_id.set(request.headers.get("x-session-id") or request.headers.get("x-dio-session"))
             key = self.config.api_key
             path = request.url.path
             guard_admin = bool(
@@ -1150,7 +1157,8 @@ class DIOGateway:
         client = self._http()
 
         try:
-            worker_id, decision = self.scheduler.pick(prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends)
+            worker_id, decision = self.scheduler.pick(prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends,
+                                                      affinity_key=affinity_key(body, _session_id.get()))
         except AdmissionError as e:
             return JSONResponse(
                 status_code=503,
@@ -1287,7 +1295,8 @@ class DIOGateway:
 
         try:
             worker_id, decision = self.scheduler.pick(
-                prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends
+                prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends,
+                affinity_key=affinity_key(body, _session_id.get()),
             )
         except AdmissionError as e:
             # ``except ... as e`` unbinds ``e`` once this block exits, but the
@@ -1438,7 +1447,8 @@ class DIOGateway:
 
         try:
             worker_id, decision = self.scheduler.pick(
-                prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends
+                prompt, tier=tier, tokens=tokens, allowed_backends=allowed_backends,
+                affinity_key=affinity_key(body, _session_id.get()),
             )
         except AdmissionError as e:
             message = str(e)

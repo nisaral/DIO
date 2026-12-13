@@ -241,6 +241,8 @@ def load_config_file(
         config_kwargs["ablation"] = sched["ablation"]
     if sched.get("cache_bonus_ms") is not None:
         config_kwargs["cache_bonus_ms"] = float(sched["cache_bonus_ms"])
+    if sched.get("affinity_ratio") is not None:
+        config_kwargs["affinity_ratio"] = float(sched["affinity_ratio"])
     if sched.get("affinity_cache_size") is not None:
         config_kwargs["affinity_cache_size"] = int(sched["affinity_cache_size"])
     if sched.get("learner_robust") is not None:
@@ -339,6 +341,7 @@ scheduler:
   nlms_mode: dual       # dual | single
   engine_metrics: true  # scrape vLLM /metrics for KV-cache-aware routing
   cache_bonus_ms: 200   # session affinity bonus for multi-turn
+  affinity_ratio: 0.75  # ...or this share of service time, if larger
   affinity_cache_size: 2048  # how many session prefixes stay pinned in the LRU
 
 admission:
@@ -462,6 +465,7 @@ def generate_detected_config(discovered: List[Dict[str, Any]]) -> str:
         "  nlms_mode: dual       # dual | single",
         "  engine_metrics: true  # scrape vLLM /metrics for KV-cache-aware routing",
         "  cache_bonus_ms: 200   # session affinity bonus for multi-turn",
+        "  affinity_ratio: 0.75  # ...or this share of service time, if larger",
         "  affinity_cache_size: 2048  # pinned session prefixes in the LRU",
         "",
         "admission:",
