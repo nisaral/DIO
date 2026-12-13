@@ -1133,18 +1133,23 @@ class DIOGateway:
                 log.exception("metrics loop error")
             await asyncio.sleep(interval)
 
+    async def _probe_backends(self, client: httpx.AsyncClient) -> None:
+        """Probe every backend at once; log only when one goes down or comes back."""
+        backends = self.pool.list()
+        results = await asyncio.gather(*(self.pool.probe_health(client, b.id) for b in backends))
+        for b, ok in zip(backends, results):
+            was_ok = self.scheduler.workers_health().get(b.id, True)
+            self.scheduler.set_healthy(b.id, ok)
+            if was_ok and not ok:
+                log.warning("Backend unhealthy: %s (%s)", b.id, b.base_url)
+            elif ok and not was_ok:
+                log.info("Backend healthy again: %s (%s)", b.id, b.base_url)
+
     async def _health_loop(self) -> None:
         """Background health probes — mark dead engines unhealthy."""
-        import asyncio
-
         while True:
             try:
-                client = self._http()
-                for b in self.pool.list():
-                    ok = await self.pool.probe_health(client, b.id)
-                    self.scheduler.set_healthy(b.id, ok)
-                    if not ok:
-                        log.warning("Backend unhealthy: %s (%s)", b.id, b.base_url)
+                await self._probe_backends(self._http())
             except asyncio.CancelledError:
                 raise
             except Exception:

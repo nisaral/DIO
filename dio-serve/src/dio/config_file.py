@@ -32,6 +32,7 @@ Load with::
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -359,84 +360,53 @@ server:
 """
 
 
-async def detect_local_backends(timeout: float = 0.8) -> List[Dict[str, Any]]:
+# (id, port, engine, tier) for the ports local engines usually listen on.
+_LOCAL_ENGINES = (
+    ("ollama-local", 11434, "ollama", "small"),
+    ("vllm-primary", 8000, "vllm", "large"),
+    ("vllm-secondary", 8001, "vllm", "large"),
+    ("sglang-local", 30000, "sglang", "large"),
+    ("lmstudio-local", 1234, "openai", "small"),
+    ("llamacpp-local", 8080, "openai", "small"),
+)
+
+
+async def detect_local_backends(timeout: float = 5.0) -> List[Dict[str, Any]]:
     """
-    Probe standard local ports for running inference engines (Ollama, vLLM, SGLang).
+    Probe the usual local ports for inference engines.
     Returns a list of dicts describing discovered backends and their loaded models.
+
+    ``timeout`` is how long a listening engine may take to list its models (some are
+    slow on the first call). A port with nothing on it is given up after 0.5 s, and
+    all ports are probed at once.
     """
     import httpx
 
-    discovered: List[Dict[str, Any]] = []
+    async def probe(client, backend_id: str, port: int, engine: str, tier: str):
+        url = f"http://127.0.0.1:{port}"
+        path, key = ("/api/tags", "models") if engine == "ollama" else ("/v1/models", "data")
+        try:
+            resp = await client.get(url + path)
+            # Ports like 8000 and 8080 host all sorts of things: require a model list.
+            entries = resp.json()[key] if resp.status_code == 200 else None
+            if not isinstance(entries, list):
+                return None
+            models = [m.get("name") or m.get("model") or m.get("id") for m in entries]
+        except Exception:
+            return None
+        fallback = "llama3" if engine == "ollama" else "default"
+        return {
+            "id": backend_id,
+            "url": url,
+            "tier": tier,
+            "engine": engine,
+            "models": [m for m in models if m] or [fallback],
+        }
 
-    # 1. Ollama (port 11434)
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get("http://127.0.0.1:11434/api/tags")
-            if resp.status_code == 200:
-                data = resp.json()
-                models = [m.get("name") or m.get("model") for m in data.get("models", [])]
-                discovered.append({
-                    "id": "ollama-local",
-                    "url": "http://127.0.0.1:11434",
-                    "tier": "small",
-                    "engine": "ollama",
-                    "models": [m for m in models if m] or ["llama3"],
-                })
-    except Exception:
-        pass
-
-    # 2. vLLM / OpenAI on port 8000
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get("http://127.0.0.1:8000/v1/models")
-            if resp.status_code == 200:
-                data = resp.json()
-                models = [m.get("id") for m in data.get("data", [])]
-                discovered.append({
-                    "id": "vllm-primary",
-                    "url": "http://127.0.0.1:8000",
-                    "tier": "large",
-                    "engine": "vllm",
-                    "models": [m for m in models if m] or ["default"],
-                })
-    except Exception:
-        pass
-
-    # 3. vLLM / OpenAI on port 8001 (secondary GPU)
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get("http://127.0.0.1:8001/v1/models")
-            if resp.status_code == 200:
-                data = resp.json()
-                models = [m.get("id") for m in data.get("data", [])]
-                discovered.append({
-                    "id": "vllm-secondary",
-                    "url": "http://127.0.0.1:8001",
-                    "tier": "large",
-                    "engine": "vllm",
-                    "models": [m for m in models if m] or ["default"],
-                })
-    except Exception:
-        pass
-
-    # 4. SGLang on port 30000
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.get("http://127.0.0.1:30000/v1/models")
-            if resp.status_code == 200:
-                data = resp.json()
-                models = [m.get("id") for m in data.get("data", [])]
-                discovered.append({
-                    "id": "sglang-local",
-                    "url": "http://127.0.0.1:30000",
-                    "tier": "large",
-                    "engine": "sglang",
-                    "models": [m for m in models if m] or ["default"],
-                })
-    except Exception:
-        pass
-
-    return discovered
+    limits = httpx.Timeout(timeout, connect=min(0.5, timeout))
+    async with httpx.AsyncClient(timeout=limits, trust_env=False) as client:
+        found = await asyncio.gather(*(probe(client, *spec) for spec in _LOCAL_ENGINES))
+    return [f for f in found if f]
 
 
 def generate_detected_config(discovered: List[Dict[str, Any]]) -> str:
