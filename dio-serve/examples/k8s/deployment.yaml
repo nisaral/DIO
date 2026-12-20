@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dio
+  labels:
+    app.kubernetes.io/name: dio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dio
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dio
+    spec:
+      containers:
+        - name: dio
+          image: ghcr.io/nisaral/dio-serve:latest
+          imagePullPolicy: IfNotPresent
+          args: ["serve", "-c", "/app/dio.yaml"]
+          ports:
+            - name: http
+              containerPort: 8085
+              protocol: TCP
+          env:
+            - name: DIO_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dio-secrets
+                  key: api-key
+                  optional: true
+          volumeMounts:
+            - name: config
+              mountPath: /app/dio.yaml
+              subPath: dio.yaml
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: dio-config
