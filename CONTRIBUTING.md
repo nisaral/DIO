@@ -84,6 +84,12 @@ While iterating, run only the file you touched:
 python -m pytest tests/test_streaming.py -q
 ```
 
+Run static type checking for the core scheduler and backend modules:
+
+```bash
+mypy src/dio/scheduler.py src/dio/backends.py
+```
+
 The suite must stay green, and it must keep passing with no network access. If you add a feature, add a test next to the existing ones in
 `dio-serve/tests/`. Do not add a GPU or network dependency to the default suite - use the
 existing `MockBackendServer` pattern instead.

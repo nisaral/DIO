@@ -37,7 +37,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "pytest-asyncio>=0.23", "ruff>=0.3"]
+dev = ["pytest>=7.0", "pytest-asyncio>=0.23", "ruff>=0.3", "mypy>=1.8"]
 bench = ["matplotlib>=3.7", "numpy>=1.24"]
 nvml = ["pynvml>=11.5"]
 
@@ -82,3 +82,13 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["B011"]
+
+[tool.mypy]
+python_version = "3.9"
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+ignore_missing_imports = true
+disallow_untyped_calls = false
+disallow_untyped_defs = false
+files = ["src/dio/scheduler.py", "src/dio/backends.py"]

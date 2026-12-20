@@ -41,6 +41,9 @@ jobs:
       - name: Lint (ruff)
         run: ruff check src tests
 
+      - name: Type-check (mypy)
+        run: mypy src/dio/scheduler.py src/dio/backends.py
+
       - name: Verify the version has a single source of truth
         run: |
           python -c "import dio, importlib.metadata as m; assert dio.__version__ == m.version('dio-serve'), (dio.__version__, m.version('dio-serve'))"
