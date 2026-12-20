@@ -79,7 +79,7 @@ dio serve \
 | Connection pool | httpx keepalive (200 max connections) |
 | Hot register | `POST /debug/backends` or `gw.add_backend(...)` |
 | Streaming | Proxies SSE when `stream: true` |
-| Multi-engine styles | `api_style=openai` (default) or `tgi_generate` |
+| Multi-engine styles | `api_style=openai` (default), `tgi_generate`, or `anthropic` |
 
 ---
 
@@ -92,6 +92,7 @@ dio serve \
 | vLLM | Llama, Mistral, Qwen, Phi, Gemma, … | `/v1/chat/completions` |
 | SGLang | same | OpenAI-compatible |
 | TGI | HF models | OpenAI mode or `/generate` (`api_style="tgi_generate"`) |
+| Anthropic | Claude Messages API | `/v1/messages` (`api_style="anthropic"`, non-streaming) |
 | Ollama | local models | `/v1/chat/completions` |
 | LocalAI / LiteLLM | many | OpenAI-compatible |
 
@@ -125,6 +126,23 @@ Backend(
 ```
 
 Clients still call DIO with OpenAI chat format; DIO translates.
+
+### Anthropic Messages API example
+
+```python
+Backend(
+    id="claude0",
+    base_url="https://api.anthropic.com",
+    api_style="anthropic",  # maps OpenAI chat -> /v1/messages
+    api_key="sk-ant-...",   # sent as x-api-key + anthropic-version header
+    model="claude-3-5-sonnet-20241022",
+)
+```
+
+Clients still call DIO with OpenAI `/v1/chat/completions` (`stream: false`); DIO
+translates the request, headers, response, and token `usage` -> `reported_tokens`.
+Streaming requests (`stream: true`) currently return HTTP 400 explicitly with
+`unsupported_stream_adapter`.
 
 ---
 
