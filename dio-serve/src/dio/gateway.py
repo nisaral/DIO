@@ -1363,15 +1363,45 @@ class DIOGateway:
                 content = {"error": {"message": text, "type": "backend_error"}}
             return JSONResponse(status_code=status, content=content)
 
+        keepalive_s = (
+            float(self.config.sse_keepalive_s)
+            if media_type == "text/event-stream" and self.config.sse_keepalive_s > 0
+            else 0.0
+        )
+
         async def gen():
             stream_ok = False
             client_gone = False
+            first_task: Optional[asyncio.Task[bytes]] = None
             try:
-                async for chunk in upstream.aiter_bytes():
+                it = upstream.aiter_bytes()
+                if keepalive_s > 0:
+                    # Emit SSE comment frames while waiting for the first upstream byte
+                    # so clients with short read timeouts do not abort during queue waits.
+                    # Once the first byte arrives, switch directly to byte-exact passthrough.
+                    first_task = asyncio.create_task(it.__anext__())
+                    while True:
+                        done, _ = await asyncio.wait({first_task}, timeout=keepalive_s)
+                        if done:
+                            break
+                        yield b": keep-alive\n\n"
+                    try:
+                        first_chunk = first_task.result()
+                    except StopAsyncIteration:
+                        stream_ok = True
+                        return
+                    yield first_chunk
+                async for chunk in it:
                     yield chunk
                 stream_ok = True
             except asyncio.CancelledError:
                 client_gone = True
+                if first_task is not None and not first_task.done():
+                    first_task.cancel()
+                    try:
+                        await first_task
+                    except (asyncio.CancelledError, StopAsyncIteration, Exception):
+                        pass
                 raise
             except Exception as e:
                 # 200 + chunked headers are already on the wire, so the only way to
@@ -1429,6 +1459,11 @@ class DIOGateway:
 
         Translates upstream OpenAI SSE chunks (data: {...}\n\n) into Ollama's
         newline-delimited JSON (ndjson) format on the fly.
+
+        Note on keep-alive: unlike SSE, ndjson has no comment syntax, so no
+        heartbeat frames are emitted while waiting for the first upstream token.
+        Clients on ``/api/chat`` and ``/api/generate`` should rely on read timeouts
+        sized for queue wait time.
         """
         model_name = body.get("model") or "dio-default"
         prompt = _extract_prompt(body)
