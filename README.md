@@ -80,7 +80,7 @@ Every response carries `X-DIO-Backend`, so you can see which server answered.
 ## Docs
 
 - [Package guide and configuration](dio-serve/README.md)
-- [Architecture](dio-serve/docs/ARCHITECTURE.md) · [HTTP API](dio-serve/docs/API.md)
+- [Architecture](dio-serve/docs/ARCHITECTURE.md) · [Production](dio-serve/docs/PRODUCTION.md) · [HTTP API](dio-serve/docs/API.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Good first issues](https://github.com/nisaral/DIO/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
 DIO has no built-in TLS and is open by default. Put it behind an authenticating
