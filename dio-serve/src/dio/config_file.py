@@ -164,6 +164,7 @@ def _parse_backend(raw: Dict[str, Any], index: int) -> Backend:
         api_key=raw.get("api_key"),
         health_path=raw.get("health_path", "/health"),
         metrics_path=raw.get("metrics_path", "/metrics"),
+        timeout_s=float(raw["timeout_s"]) if raw.get("timeout_s") is not None else None,
         labels={"engine": engine, "models": ",".join(models)},
     )
 
