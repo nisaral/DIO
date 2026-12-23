@@ -27,7 +27,12 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from dio._version import __version__
-from dio.backends import Backend, BackendPool, tgi_generate_to_openai_chat
+from dio.backends import (
+    Backend,
+    BackendPool,
+    anthropic_to_openai_chat,
+    tgi_generate_to_openai_chat,
+)
 from dio.config import DIOConfig, ablation_from_name
 from dio.scheduler import AdmissionError, Scheduler
 
@@ -1199,17 +1204,20 @@ class DIOGateway:
         reported_tokens: Optional[int] = None
         try:
             data = resp.json()
-            # Normalize TGI /generate -> OpenAI chat shape so clients stay OpenAI SDK
-            if (
-                resp.status_code < 400
-                and backend.api_style == "tgi_generate"
-                and path == "chat"
-            ):
-                data = tgi_generate_to_openai_chat(
-                    data,
-                    model=backend.model or body.get("model") or "tgi",
-                    prompt_tokens=self.token_counter.prompt_tokens(prompt),
-                )
+            # Normalize TGI /generate or Anthropic /v1/messages -> OpenAI chat shape
+            if resp.status_code < 400 and path == "chat":
+                if backend.api_style == "tgi_generate":
+                    data = tgi_generate_to_openai_chat(
+                        data,
+                        model=backend.model or body.get("model") or "tgi",
+                        prompt_tokens=self.token_counter.prompt_tokens(prompt),
+                    )
+                elif backend.api_style == "anthropic":
+                    data = anthropic_to_openai_chat(
+                        data,
+                        model=backend.model or body.get("model") or "claude",
+                        prompt_tokens=self.token_counter.prompt_tokens(prompt),
+                    )
             usage = data.get("usage") or {} if isinstance(data, dict) else {}
             if usage.get("total_tokens"):
                 reported_tokens = int(usage["total_tokens"])
@@ -1315,6 +1323,16 @@ class DIOGateway:
             )
 
         b = self.pool.get(worker_id)
+        if b.api_style == "anthropic":
+            # Anthropic Messages SSE has a different event schema than OpenAI chat chunks;
+            # fail explicitly rather than sending an incompatible stream upstream.
+            self.scheduler.release(worker_id, decision)
+            return _openai_error(
+                f"streaming is not yet supported for api_style='anthropic' (backend '{worker_id}'); set stream=false",
+                400,
+                "invalid_request_error",
+                "unsupported_stream_adapter",
+            )
         url = b.chat_url() if path == "chat" else b.completions_url()
         payload = dict(body)
         payload["stream"] = True
@@ -1486,6 +1504,19 @@ class DIOGateway:
             )
 
         b = self.pool.get(worker_id)
+        if b.api_style == "anthropic":
+            # Anthropic Messages SSE has a different event schema than OpenAI chat chunks;
+            # fail explicitly in Ollama's error shape rather than forwarding an incompatible stream.
+            self.scheduler.release(worker_id, decision)
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": (
+                        f"streaming is not yet supported for api_style='anthropic' "
+                        f"(backend '{worker_id}'); set stream=false"
+                    )
+                },
+            )
         url = b.chat_url() if path == "chat" else b.completions_url()
         payload = dict(body)
         payload["stream"] = True

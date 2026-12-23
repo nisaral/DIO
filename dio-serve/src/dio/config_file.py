@@ -143,6 +143,8 @@ def _parse_backend(raw: Dict[str, Any], index: int) -> Backend:
         api_style = "openai"  # Ollama has OpenAI compat mode
     elif engine in ("tgi", "text-generation-inference"):
         api_style = "tgi_generate"
+    elif engine in ("anthropic", "claude"):
+        api_style = "anthropic"
 
     # Parse models list (for multi-model routing)
     models = raw.get("models") or raw.get("model")
