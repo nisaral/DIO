@@ -269,6 +269,8 @@ def load_config_file(
         config_kwargs["port"] = int(server["port"])
     if server.get("timeout") is not None:
         config_kwargs["request_timeout_s"] = float(server["timeout"])
+    if server.get("sse_keepalive_s") is not None:
+        config_kwargs["sse_keepalive_s"] = float(server["sse_keepalive_s"])
     if server.get("body_size_cap_bytes") is not None:
         config_kwargs["body_size_cap_bytes"] = int(server["body_size_cap_bytes"])
     if server.get("prompt_chars_cap") is not None:
