@@ -108,6 +108,10 @@ class DIOConfig(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8085
     request_timeout_s: float = 300.0
+    # Interval (seconds) between SSE comment keep-alive frames (`: keep-alive\n\n`)
+    # emitted while waiting for the first upstream byte on text/event-stream routes.
+    # Keeps clients with short read timeouts alive during queue waits. 0 disables.
+    sse_keepalive_s: float = 15.0
     health_interval_s: float = 5.0
     # Reject ``max_tokens`` above this instead of forwarding it: an unbounded
     # value pins an engine for as long as the engine will generate. 0 disables

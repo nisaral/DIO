@@ -40,6 +40,7 @@ ApiStyle = Literal[
     "openai_chat",      # chat only
     "openai_completions",
     "tgi_generate",     # HuggingFace TGI /generate
+    "anthropic",        # Anthropic Messages API (/v1/messages)
     "custom",           # use chat_path / completions_path
 ]
 
@@ -109,6 +110,7 @@ class Backend:
     completions_path: str = "/v1/completions"
     embeddings_path: str = "/v1/embeddings"
     generate_path: str = "/generate"
+    messages_path: str = "/v1/messages"
     health_path: str = "/health"
     models_path: str = "/v1/models"
     metrics_path: str = "/metrics"  # vLLM Prometheus (non-invasive)
@@ -126,6 +128,8 @@ class Backend:
     def chat_url(self) -> str:
         if self.api_style == "tgi_generate":
             return self._url(self.generate_path)
+        if self.api_style == "anthropic":
+            return self._url(self.messages_path)
         if self.api_style == "custom":
             return self._url(self.chat_path)
         return self._url(self.chat_path)
@@ -147,6 +151,11 @@ class Backend:
         return self._url(self.health_path)
 
     def auth_headers(self) -> Dict[str, str]:
+        if self.api_style == "anthropic":
+            headers: Dict[str, str] = {"anthropic-version": "2023-06-01"}
+            if self.api_key:
+                headers["x-api-key"] = self.api_key
+            return headers
         if not self.api_key:
             return {}
         return {"Authorization": f"Bearer {self.api_key}"}
@@ -239,6 +248,110 @@ def tgi_generate_to_openai_chat(
     }
 
 
+def openai_chat_to_anthropic(
+    body: Dict[str, Any],
+    default_max_tokens: int = 1024,
+) -> Dict[str, Any]:
+    """Map an OpenAI chat.completions payload to Anthropic Messages API format."""
+    raw_messages = body.get("messages") or []
+    system_parts: List[str] = []
+    messages: List[Dict[str, Any]] = []
+    for m in raw_messages:
+        role = m.get("role", "user")
+        content = m.get("content", "")
+        if role == "system":
+            if isinstance(content, list):
+                text = " ".join(
+                    p.get("text", "")
+                    for p in content
+                    if isinstance(p, dict) and p.get("type") == "text"
+                )
+                if text:
+                    system_parts.append(text)
+            elif content:
+                system_parts.append(str(content))
+        else:
+            mapped_role = "assistant" if role == "assistant" else "user"
+            messages.append({"role": mapped_role, "content": content})
+
+    max_tokens = body.get("max_tokens")
+    if max_tokens is None:
+        max_tokens = body.get("max_completion_tokens")
+    payload: Dict[str, Any] = {
+        "model": body.get("model") or "claude-3-5-sonnet-20241022",
+        "messages": messages,
+        "max_tokens": int(max_tokens) if max_tokens is not None else default_max_tokens,
+    }
+    if system_parts:
+        payload["system"] = "\n\n".join(system_parts)
+    if body.get("temperature") is not None:
+        payload["temperature"] = float(body["temperature"])
+    if body.get("top_p") is not None:
+        payload["top_p"] = float(body["top_p"])
+    if body.get("stop") is not None:
+        stop = body["stop"]
+        payload["stop_sequences"] = [stop] if isinstance(stop, str) else list(stop)
+    if body.get("stream") is not None:
+        payload["stream"] = bool(body["stream"])
+    return payload
+
+
+def anthropic_to_openai_chat(
+    raw: Dict[str, Any],
+    model: str,
+    prompt_tokens: int = 0,
+) -> Dict[str, Any]:
+    """Normalize an Anthropic Messages response into OpenAI chat.completion shape."""
+    content_blocks = raw.get("content") or []
+    parts: List[str] = []
+    if isinstance(content_blocks, list):
+        for block in content_blocks:
+            if isinstance(block, dict) and block.get("type") == "text":
+                parts.append(str(block.get("text") or ""))
+    text = "".join(parts)
+
+    stop_reason = raw.get("stop_reason")
+    if stop_reason == "max_tokens":
+        finish_reason = "length"
+    elif stop_reason == "tool_use":
+        finish_reason = "tool_calls"
+    else:
+        finish_reason = "stop"
+
+    usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+    in_tok = usage.get("input_tokens")
+    out_tok = usage.get("output_tokens")
+    prompt_n = (
+        int(in_tok)
+        if isinstance(in_tok, int) and in_tok >= 0
+        else (int(prompt_tokens) if isinstance(prompt_tokens, int) and prompt_tokens > 0 else 0)
+    )
+    completion_n = (
+        int(out_tok)
+        if isinstance(out_tok, int) and out_tok >= 0
+        else max(1, len(text) // 4)
+    )
+
+    return {
+        "id": str(raw.get("id") or f"chatcmpl-anthropic-{int(time.time() * 1000)}"),
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": str(raw.get("model") or model),
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "finish_reason": finish_reason,
+            }
+        ],
+        "usage": {
+            "prompt_tokens": prompt_n,
+            "completion_tokens": completion_n,
+            "total_tokens": prompt_n + completion_n,
+        },
+    }
+
+
 class BackendPool:
     """Registry of production backends + HTTP forward helpers."""
 
@@ -288,6 +401,13 @@ class BackendPool:
 
         if b.api_style == "tgi_generate":
             payload = openai_chat_to_tgi_generate(body)
+            return await client.post(b.chat_url(), json=payload, headers=headers, timeout=t)
+
+        if b.api_style == "anthropic":
+            effective = dict(body)
+            if b.model:
+                effective["model"] = b.model
+            payload = openai_chat_to_anthropic(effective)
             return await client.post(b.chat_url(), json=payload, headers=headers, timeout=t)
 
         payload = dict(body)

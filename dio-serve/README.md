@@ -146,6 +146,7 @@ ruff check src tests
 ```
 
 [Architecture](https://github.com/nisaral/DIO/blob/main/dio-serve/docs/ARCHITECTURE.md) ·
+[Production](https://github.com/nisaral/DIO/blob/main/dio-serve/docs/PRODUCTION.md) ·
 [HTTP API](https://github.com/nisaral/DIO/blob/main/dio-serve/docs/API.md) ·
 [Changelog](https://github.com/nisaral/DIO/blob/main/CHANGELOG.md) ·
 Apache-2.0

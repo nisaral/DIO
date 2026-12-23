@@ -144,6 +144,8 @@ def _parse_backend(raw: Dict[str, Any], index: int) -> Backend:
         api_style = "openai"  # Ollama has OpenAI compat mode
     elif engine in ("tgi", "text-generation-inference"):
         api_style = "tgi_generate"
+    elif engine in ("anthropic", "claude"):
+        api_style = "anthropic"
 
     # Parse models list (for multi-model routing)
     models = raw.get("models") or raw.get("model")
@@ -163,6 +165,7 @@ def _parse_backend(raw: Dict[str, Any], index: int) -> Backend:
         api_key=raw.get("api_key"),
         health_path=raw.get("health_path", "/health"),
         metrics_path=raw.get("metrics_path", "/metrics"),
+        timeout_s=float(raw["timeout_s"]) if raw.get("timeout_s") is not None else None,
         labels={"engine": engine, "models": ",".join(models)},
     )
 
@@ -274,6 +277,8 @@ def load_config_file(
         config_kwargs["port"] = int(server["port"])
     if server.get("timeout") is not None:
         config_kwargs["request_timeout_s"] = float(server["timeout"])
+    if server.get("sse_keepalive_s") is not None:
+        config_kwargs["sse_keepalive_s"] = float(server["sse_keepalive_s"])
     if server.get("body_size_cap_bytes") is not None:
         config_kwargs["body_size_cap_bytes"] = int(server["body_size_cap_bytes"])
     if server.get("prompt_chars_cap") is not None:
