@@ -38,6 +38,8 @@ async def test_health_is_logged_on_change_only(caplog, monkeypatch):
         return next(answers)
 
     monkeypatch.setattr(gw.pool, "probe_health", probe)
+    # The CLI tests turn propagation off on the "dio" logger, which hides records from caplog.
+    monkeypatch.setattr(logging.getLogger("dio"), "propagate", True)
     with caplog.at_level(logging.INFO, logger="dio.gateway"):
         for _ in range(5):
             await gw._probe_backends(None)
