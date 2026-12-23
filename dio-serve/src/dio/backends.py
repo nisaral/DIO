@@ -108,6 +108,7 @@ class Backend:
     api_key: Optional[str] = None
     chat_path: str = "/v1/chat/completions"
     completions_path: str = "/v1/completions"
+    embeddings_path: str = "/v1/embeddings"
     generate_path: str = "/generate"
     messages_path: str = "/v1/messages"
     health_path: str = "/health"
@@ -139,6 +140,9 @@ class Backend:
         if self.api_style == "custom":
             return self._url(self.completions_path)
         return self._url(self.completions_path)
+
+    def embeddings_url(self) -> str:
+        return self._url(self.embeddings_path)
 
     def models_url(self) -> str:
         return self._url(self.models_path)
