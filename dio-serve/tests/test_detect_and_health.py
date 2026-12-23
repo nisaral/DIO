@@ -38,11 +38,22 @@ async def test_health_is_logged_on_change_only(caplog, monkeypatch):
         return next(answers)
 
     monkeypatch.setattr(gw.pool, "probe_health", probe)
-    # The CLI tests turn propagation off on the "dio" logger, which hides records from caplog.
-    monkeypatch.setattr(logging.getLogger("dio"), "propagate", True)
-    with caplog.at_level(logging.INFO, logger="dio.gateway"):
-        for _ in range(5):
-            await gw._probe_backends(None)
-    messages = [r.getMessage() for r in caplog.records if r.name == "dio.gateway"]
+    # Listen on the gateway's own logger instead of caplog on the root logger. The CLI tests
+    # configure the "dio" logger (handlers, propagate=False), which changes what reaches root.
+    messages: list[str] = []
+
+    class Collect(logging.Handler):
+        def emit(self, record):
+            messages.append(record.getMessage())
+
+    collector = Collect()
+    gateway_log = logging.getLogger("dio.gateway")
+    gateway_log.addHandler(collector)
+    try:
+        with caplog.at_level(logging.INFO, logger="dio.gateway"):
+            for _ in range(5):
+                await gw._probe_backends(None)
+    finally:
+        gateway_log.removeHandler(collector)
     assert [m.split(":")[0] for m in messages] == ["Backend unhealthy", "Backend healthy again"]
     assert gw.scheduler.workers_health() == {"b0": True}
