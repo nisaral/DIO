@@ -1200,23 +1200,23 @@ class Scheduler:
             # Single pass: _score is pure, so the ranking pass and the
             # admission pass share one evaluation per backend instead of two.
             for wid in ids:
-                score, dec, blocked = self._score(
+                cand_score, cand_dec, blocked = self._score(
                     wid, self.predictors[wid], tokens, tier, prompt, use_rls, pkey
                 )
-                if blocked or score is None or dec is None:
+                if blocked or cand_score is None or cand_dec is None:
                     continue
                 any_candidate = True
-                all_scores.append(float(score))
-                candidates.append((float(score), wid, dec))
+                all_scores.append(float(cand_score))
+                candidates.append((float(cand_score), wid, cand_dec))
                 # On an exact tie prefer the engine we know least about.
-                if score < best_score or (
-                    score == best_score
+                if cand_score < best_score or (
+                    cand_score == best_score
                     and best_id is not None
                     and self.predictors[wid].update_count < self.predictors[best_id].update_count
                 ):
-                    best_score = score
+                    best_score = cand_score
                     best_id = wid
-                    best_dec = dec
+                    best_dec = cand_dec
 
             if best_id is None or best_dec is None:
                 if any_candidate:

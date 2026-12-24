@@ -318,7 +318,8 @@ def anthropic_to_openai_chat(
     else:
         finish_reason = "stop"
 
-    usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+    raw_usage = raw.get("usage")
+    usage: Dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
     in_tok = usage.get("input_tokens")
     out_tok = usage.get("output_tokens")
     prompt_n = (
