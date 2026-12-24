@@ -32,7 +32,7 @@ Python API::
         Backend(id="gpu0", base_url="http://127.0.0.1:8000"),
         Backend(id="gpu1", base_url="http://127.0.0.1:8001", tier="large"),
     ])
-    gw.run(host="0.0.0.0", port=8085)
+    gw.run(host="127.0.0.1", port=8085)
 """
 
 from dio._version import __version__

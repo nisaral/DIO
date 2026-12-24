@@ -136,7 +136,7 @@ cfg = DIOConfig(
     ablation="full",
     slo_ms=5000.0,
     admission_off=False,
-    host="0.0.0.0",
+    host="127.0.0.1",
     port=8085,
     request_timeout_s=300.0,
     # NLMS hyperparams, VRAM limits, etc. — see config.py
@@ -150,7 +150,8 @@ cfg = DIOConfig(
 | `ablation` | `DIO_ABLATION` | `full` | Cost-term ablation |
 | `slo_ms` | `DIO_SLO_MS` | `5000` | Admission threshold |
 | `admission_off` | `DIO_ADMISSION_OFF` | `False` | Disable 503 rejects |
-| `host` / `port` | `DIO_HOST` / `DIO_PORT` | `0.0.0.0` / `8085` | Bind address |
+| `host` / `port` | `DIO_HOST` / `DIO_PORT` | `127.0.0.1` / `8085` | Bind address |
+| `cors_origins` | `DIO_CORS_ORIGINS` (JSON list) | `[]` | Extra web origins allowed from a browser |
 | `request_timeout_s` | | `300` | Upstream HTTP timeout |
 | `mu_fast` / `mu_slow` / `mu_bias` | | `0.1` / `0.01` / `0.005` | NLMS rates |
 | `fast_slow_blend` | | `0.8` | α for \(s^{eff}\) |
@@ -158,7 +159,9 @@ cfg = DIOConfig(
 | `vram_hard_limit_mb` | | `2400` | Hard block threshold |
 | `batch_size` | | `8` | Wait amortization B |
 | `tier_mismatch_ms` | | `500` | small→large soft cost |
-| `cache_bonus_ms` | | `200` | Prefix affinity bonus |
+| `cache_bonus_ms` | | `200` | Conversation affinity bonus |
+| `affinity_ratio` | `DIO_AFFINITY_RATIO` | `0.75` | Bonus is at least this share of the fastest engine's predicted service time |
+| `explore_every` | `DIO_EXPLORE_EVERY` | `50` | Try an idle engine again after this many decisions without it (`0` = never) |
 
 Helper:
 
@@ -398,12 +401,17 @@ gw = DIOGateway(backends=[...])
 | GET | `/v1/models` | Aggregated models from backends |
 | POST | `/v1/chat/completions` | Chat (JSON or SSE if `stream`) |
 | POST | `/v1/completions` | Completions |
+| POST | `/v1/embeddings` | Passed to the least busy engine |
 
 **Optional headers**
 
 | Header | Meaning |
 |--------|---------|
 | `X-DIO-Tier` | `small` \| `large` capability hint |
+| `X-Session-ID` | Keep requests with the same value on one engine |
+
+Without the header, the OpenAI `prompt_cache_key` field is used, then the
+messages up to the first user message.
 
 **Response headers**
 
@@ -438,6 +446,7 @@ gw = DIOGateway(backends=[...])
 
 | Method | Path | Description |
 |--------|------|-------------|
+| GET | `/metrics` | Prometheus text format (needs the API key when one is set) |
 | GET | `/debug/metrics` | Full scheduler snapshot |
 | GET | `/debug/admission` | Goodput / reject counters |
 | GET | `/debug/predictions?limit=N` | MAPE sample ring buffer |

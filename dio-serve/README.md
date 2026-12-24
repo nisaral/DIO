@@ -49,6 +49,7 @@ backends:
 scheduler:
   strategy: nlms          # nlms | rls | ewma | static | round_robin | least_loaded
   cache_bonus_ms: 200     # keep a conversation on the server that has its prefix
+  affinity_ratio: 0.75    # ...or this share of service time, if larger
   engine_metrics: true    # read vLLM /metrics when available
 
 admission:
@@ -56,11 +57,14 @@ admission:
   slo_ms: 30000
 
 server:
-  host: 0.0.0.0
+  host: 127.0.0.1         # 0.0.0.0 to serve other machines; set DIO_API_KEY then
   port: 8085
 ```
 
 Environment variables with a `DIO_` prefix work too (`DIO_SLO_MS=8000`).
+
+DIO also serves `/v1/embeddings` (sent to the least busy engine) and Prometheus
+metrics at `/metrics`. Requests with the same `X-Session-ID` header stay together.
 
 ### Load shedding
 
@@ -119,6 +123,13 @@ not from other websites. Set `DIO_API_KEY` to protect all of `/debug/*`, add
 `security.data_plane_auth: true` to protect `/v1/*` and `/api/*`, and put DIO
 behind a TLS-terminating proxy before exposing it.
 
+DIO listens on this machine only (`127.0.0.1`) unless you pass `--host 0.0.0.0`.
+Browsers may call it from pages served on this machine; list any other origins
+under `security.cors_origins`.
+
+A conversation stays on one server using, in order: an `X-Session-ID` header, the
+OpenAI `prompt_cache_key` field, or the messages up to the first user message.
+
 ## Limits
 
 - Identical, idle servers gain nothing over round-robin.
@@ -135,6 +146,7 @@ ruff check src tests
 ```
 
 [Architecture](https://github.com/nisaral/DIO/blob/main/dio-serve/docs/ARCHITECTURE.md) ·
+[Production](https://github.com/nisaral/DIO/blob/main/dio-serve/docs/PRODUCTION.md) ·
 [HTTP API](https://github.com/nisaral/DIO/blob/main/dio-serve/docs/API.md) ·
 [Changelog](https://github.com/nisaral/DIO/blob/main/CHANGELOG.md) ·
 Apache-2.0
