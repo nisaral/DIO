@@ -35,7 +35,7 @@ data:
       host: 0.0.0.0
       port: 8085
       timeout: 300
-      sse_keepalive_s: 15
+      sse_keepalive_s: 15  # emits ': keep-alive' before first SSE byte (available after #40)
 
     security:
       protect_debug: true

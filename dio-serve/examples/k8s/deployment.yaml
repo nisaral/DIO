@@ -16,7 +16,8 @@ spec:
     spec:
       containers:
         - name: dio
-          image: ghcr.io/nisaral/dio-serve:latest
+          # Build and push from dio-serve/Dockerfile (see README.md), then replace this placeholder.
+          image: your-registry/dio-serve:0.5.0
           imagePullPolicy: IfNotPresent
           args: ["serve", "-c", "/app/dio.yaml"]
           ports:
