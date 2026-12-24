@@ -333,8 +333,8 @@ class MockBackendServer:
         self.latency_mult = latency_mult
         self.decode_ms = decode_ms_per_token
         self.name = name
-        self._server = None
-        self._task = None
+        self._server: Any = None
+        self._task: Optional[asyncio.Task[None]] = None
 
     @property
     def base_url(self) -> str:
@@ -419,7 +419,7 @@ class MockBackendServer:
                     # empty choices carries the engine's accounting, so a
                     # translating gateway can report real tokens for streams too.
                     if (body.get("stream_options") or {}).get("include_usage"):
-                        usage_chunk = {
+                        usage_chunk: Dict[str, Any] = {
                             "id": cid,
                             "object": "chat.completion.chunk",
                             "created": created,
@@ -509,7 +509,7 @@ class MockBackendServer:
                     yield f"data: {json.dumps(stop_chunk)}\n\n"
                     if (body.get("stream_options") or {}).get("include_usage"):
                         tokens_in = max(1, len(str(prompt)) // 4)
-                        usage_chunk = {
+                        usage_chunk: Dict[str, Any] = {
                             "id": cid,
                             "object": "text_completion",
                             "created": created,

@@ -84,11 +84,12 @@ ignore = [
 "tests/*" = ["B011"]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 warn_unused_ignores = true
 warn_redundant_casts = true
 check_untyped_defs = true
 ignore_missing_imports = true
+follow_imports = "silent"
 disallow_untyped_calls = false
 disallow_untyped_defs = false
 files = ["src/dio/scheduler.py", "src/dio/backends.py"]

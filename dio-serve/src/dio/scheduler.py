@@ -636,7 +636,7 @@ class Scheduler:
         self.engine_prefix_hit_bonus_ms = engine_prefix_hit_bonus_ms
         self.use_engine_metrics = use_engine_metrics
         self._mu = (mu_fast, mu_slow, mu_bias, blend, initial_slope, initial_intercept)
-        self._learner = {
+        self._learner: Dict[str, Any] = {
             "robust": bool(learner_robust),
             "err_clip": float(learner_err_clip),
             "step_frac": float(learner_step_frac),
@@ -1072,39 +1072,39 @@ class Scheduler:
                     ewma = float(self.ewma_e2e.get(wid, self.ewma_prior_ms))
                     wait = (pred.pending / max(1.0, self.batch_size)) * ewma
                     score = ewma + wait
-                    best_dec = RoutingDecision(
+                    ewma_dec = RoutingDecision(
                         wid, ewma, wait, 0.0, 0.0, 0.0, score, tokens, self.strategy
                     )
                     self._mark_admitted(pred)
                     self.admission.admitted += 1
-                    self._log_decision(best_dec)
-                    self.last_decision = best_dec
-                    return wid, best_dec
+                    self._log_decision(ewma_dec)
+                    self.last_decision = ewma_dec
+                    return wid, ewma_dec
 
-                best_id = None
-                best_score = float("inf")
-                best_dec = None
+                ewma_best_id: Optional[str] = None
+                ewma_best_score = float("inf")
+                ewma_best_dec: Optional[RoutingDecision] = None
                 for wid in ids:
                     pred = self.predictors[wid]
                     ewma = float(self.ewma_e2e.get(wid, self.ewma_prior_ms))
                     wait = (pred.pending / max(1.0, self.batch_size)) * ewma
                     score = ewma + wait
-                    if score < best_score:
-                        best_score = score
-                        best_id = wid
-                        best_dec = RoutingDecision(
+                    if score < ewma_best_score:
+                        ewma_best_score = score
+                        ewma_best_id = wid
+                        ewma_best_dec = RoutingDecision(
                             wid, ewma, wait, 0.0, 0.0, 0.0, score, tokens, self.strategy
                         )
-                if best_id is None or best_dec is None:
+                if ewma_best_id is None or ewma_best_dec is None:
                     self.admission.rejected_no_worker += 1
                     raise AdmissionError(
                         "no feasible backend", retry_after_sec=self.recovery_hint_s
                     )
-                self._mark_admitted(self.predictors[best_id])
+                self._mark_admitted(self.predictors[ewma_best_id])
                 self.admission.admitted += 1
-                self._log_decision(best_dec)
-                self.last_decision = best_dec
-                return best_id, best_dec
+                self._log_decision(ewma_best_dec)
+                self.last_decision = ewma_best_dec
+                return ewma_best_id, ewma_best_dec
 
             use_rls = self.strategy == "rls"
             best_id: Optional[str] = None
