@@ -100,6 +100,10 @@ class AdmissionStats:
     conformal_probes: int = 0
     conformal_updates: int = 0
     conformal_misses: int = 0
+    # Gateway-level resilience: retries on another backend, and hedged duplicates.
+    failovers: int = 0
+    hedges: int = 0
+    hedge_wins: int = 0
 
     def snapshot(self, slo_ms: float, admission_enabled: bool, **extra: Any) -> Dict[str, Any]:
         total = self.completed_total
@@ -126,6 +130,9 @@ class AdmissionStats:
             "would_reject_absolute": self.would_reject_absolute,
             "would_admit_absolute": self.would_admit_absolute,
             "absolute_vs_active_disagree": self.absolute_vs_active_disagree,
+            "failovers": self.failovers,
+            "hedges": self.hedges,
+            "hedge_wins": self.hedge_wins,
             "conformal_probes": self.conformal_probes,
             "conformal_updates": self.conformal_updates,
             "conformal_misses": self.conformal_misses,
@@ -1457,6 +1464,10 @@ class Scheduler:
                     "samples": tail,
                 },
             }
+
+    def note_failover(self) -> None:
+        with self._lock:
+            self.admission.failovers += 1
 
     def reset_stats(self) -> None:
         with self._lock:

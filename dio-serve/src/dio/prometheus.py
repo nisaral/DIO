@@ -34,6 +34,24 @@ def render(stats: Dict[str, Any]) -> str:
         [("", admission["failed_total"])],
     )
     metric(
+        "dio_requests_under_slo_total",
+        "counter",
+        "Requests answered within the SLO budget (the numerator of goodput).",
+        [("", admission["completed_under_slo"])],
+    )
+    metric(
+        "dio_goodput_ratio",
+        "gauge",
+        "Share of attempts answered within the SLO budget. Failures count against it.",
+        [("", round(admission["goodput_fraction"], 6))],
+    )
+    metric(
+        "dio_failovers_total",
+        "counter",
+        "Requests retried on another backend after the first one failed.",
+        [("", admission.get("failovers", 0))],
+    )
+    metric(
         "dio_requests_rejected_total",
         "counter",
         "Requests DIO refused to send to an engine.",

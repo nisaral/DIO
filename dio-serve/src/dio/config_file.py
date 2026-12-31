@@ -277,6 +277,8 @@ def load_config_file(
         config_kwargs["port"] = int(server["port"])
     if server.get("timeout") is not None:
         config_kwargs["request_timeout_s"] = float(server["timeout"])
+    if server.get("max_retries") is not None:
+        config_kwargs["max_retries"] = max(0, min(5, int(server["max_retries"])))
     if server.get("sse_keepalive_s") is not None:
         config_kwargs["sse_keepalive_s"] = float(server["sse_keepalive_s"])
     if server.get("body_size_cap_bytes") is not None:

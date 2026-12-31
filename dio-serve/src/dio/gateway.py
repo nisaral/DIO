@@ -44,7 +44,16 @@ log = logging.getLogger("dio.gateway")
 
 # The caller's session header for the request being handled, if it sent one.
 _session_id: ContextVar[Optional[str]] = ContextVar("dio_session_id", default=None)
+# Backends picked so far for the request in flight; lets the failover wrapper skip them on retry.
+_attempted: ContextVar[Optional[List[str]]] = ContextVar("dio_attempted", default=None)
+_RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 
+
+
+def _note_attempt(worker_id: str) -> None:
+    tried = _attempted.get()
+    if tried is not None:
+        tried.append(worker_id)
 
 def _extract_prompt(body: Dict[str, Any]) -> str:
     if body.get("messages"):
@@ -667,8 +676,10 @@ class DIOGateway:
                     "model_not_found",
                 )
             if body.get("stream"):
-                return await self._proxy_stream(body, path="chat", tier=tier, allowed_backends=allowed)
-            return await self._proxy_json(body, path="chat", tier=tier, allowed_backends=allowed)
+                return await self._failover(
+                    lambda a: self._proxy_stream(body, path="chat", tier=tier, allowed_backends=a), allowed)
+            return await self._failover(
+                lambda a: self._proxy_json(body, path="chat", tier=tier, allowed_backends=a), allowed)
 
         @app.api_route("/v1/completions", methods=["POST"])
         async def completions(body: Dict[str, Any] = Body(...)):
@@ -689,8 +700,10 @@ class DIOGateway:
                     "model_not_found",
                 )
             if body.get("stream"):
-                return await self._proxy_stream(body, path="completions", tier=tier, allowed_backends=allowed)
-            return await self._proxy_json(body, path="completions", tier=tier, allowed_backends=allowed)
+                return await self._failover(
+                    lambda a: self._proxy_stream(body, path="completions", tier=tier, allowed_backends=a), allowed)
+            return await self._failover(
+                lambda a: self._proxy_json(body, path="completions", tier=tier, allowed_backends=a), allowed)
 
         @app.post("/v1/embeddings")
         async def embeddings(body: Dict[str, Any] = Body(...)):
@@ -1025,6 +1038,48 @@ class DIOGateway:
 
         return app
 
+    async def _failover(self, call, allowed: Optional[List[str]]):
+        """Run ``call(allowed_backends)``; on a pre-response failure retry on another backend.
+
+        Retries only when a backend was actually picked and failed (connection error, 429/502/503/504),
+        never for DIO's own admission rejections, and never for a stream that already began.
+        The last failure is returned if every candidate fails.
+        """
+        attempts = 1 + max(0, int(getattr(self.config, "max_retries", 0)))
+        tried: List[str] = []
+        token = _attempted.set(tried)
+        last: Any = None
+        try:
+            for attempt in range(attempts):
+                pool = allowed if allowed is not None else [b.id for b in self.pool.list()]
+                remaining = [b for b in pool if b not in tried]
+                if attempt > 0 and not remaining:
+                    break
+                before = len(tried)
+                try:
+                    resp = await call(remaining if attempt > 0 else allowed)
+                except HTTPException as e:
+                    if e.status_code != 502 or len(tried) == before:
+                        raise
+                    last = e
+                    self.scheduler.note_failover()
+                    continue
+                if len(tried) == before:
+                    # Nothing was picked (admission rejected). On a retry, report the real failure.
+                    if last is not None and attempt > 0:
+                        break
+                    return resp
+                if getattr(resp, "status_code", 200) not in _RETRYABLE_STATUS:
+                    return resp
+                last = resp
+                self.scheduler.note_failover()
+                log.warning("Backend %s failed with %s - retrying elsewhere", tried[-1], resp.status_code)
+            if isinstance(last, HTTPException):
+                raise last
+            return last
+        finally:
+            _attempted.reset(token)
+
     def _feature_tokens(self, prompt: str, body: Dict[str, Any]) -> int:
         """Routing feature = prompt + completion budget, clamped.
 
@@ -1272,6 +1327,7 @@ class DIOGateway:
                 headers={"Retry-After": str(e.retry_after_sec)},
             )
 
+        _note_attempt(worker_id)
         t0 = time.perf_counter()
         try:
             if path == "chat":
@@ -1426,6 +1482,7 @@ class DIOGateway:
                 headers={"Retry-After": retry_after},
             )
 
+        _note_attempt(worker_id)
         b = self.pool.get(worker_id)
         if b.api_style == "anthropic":
             # Anthropic Messages SSE has a different event schema than OpenAI chat chunks;
