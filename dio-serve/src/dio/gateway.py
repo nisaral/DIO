@@ -400,6 +400,7 @@ class DIOGateway:
             affinity_ratio=cfg.affinity_ratio,
             explore_every=cfg.explore_every,
             affinity_cache_size=cfg.affinity_cache_size,
+            prefix_block_chars=cfg.prefix_block_chars,
             vram_soft_mb=cfg.vram_soft_limit_mb,
             vram_hard_mb=cfg.vram_hard_limit_mb,
             kv_cache_cost_ms=cfg.kv_cache_cost_ms,

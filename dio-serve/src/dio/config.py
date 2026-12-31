@@ -62,6 +62,10 @@ class DIOConfig(BaseSettings):
     # and a busy gateway evicts prefixes before their next turn arrives (affinity
     # hit rate collapses); the default holds ~2048 concurrent sessions.
     affinity_cache_size: int = 2048
+    # Block-level prefix index: remember which backend saw each N-character prompt block and
+    # prefer the one holding the longest shared prefix (approximates an engine's prefix cache,
+    # also across different sessions that share a system prompt). 0 disables.
+    prefix_block_chars: int = 0
     vram_soft_limit_mb: float = 4096.0
     vram_hard_limit_mb: float = 2400.0
     batch_size: float = 8.0

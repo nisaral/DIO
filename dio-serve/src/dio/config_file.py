@@ -249,6 +249,8 @@ def load_config_file(
         config_kwargs["affinity_ratio"] = float(sched["affinity_ratio"])
     if sched.get("explore_every") is not None:
         config_kwargs["explore_every"] = int(sched["explore_every"])
+    if sched.get("prefix_block_chars") is not None:
+        config_kwargs["prefix_block_chars"] = max(0, int(sched["prefix_block_chars"]))
     if sched.get("affinity_cache_size") is not None:
         config_kwargs["affinity_cache_size"] = int(sched["affinity_cache_size"])
     if sched.get("learner_robust") is not None:
