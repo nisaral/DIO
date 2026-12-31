@@ -147,6 +147,10 @@ class DIOConfig(BaseSettings):
     # expose /debug/* on a public interface. Leaving this None keeps the historic
     # open-debug behavior (a loud warning is logged when binding non-loopback).
     api_key: Optional[str] = None
+    # Per-client keys, priorities and limits (see dio.quotas). Empty = off.
+    clients: list = []
+    # Gateway-wide in-flight cap used to shed low-priority clients first. 0 = off.
+    max_inflight: int = 0
     protect_debug: bool = True
     # When True (and api_key is set) the data plane -- /v1/* and /api/* -- also
     # requires the key. Off by default and deliberately so: DIO is a control

@@ -39,6 +39,7 @@ from dio.backends import (
 )
 from dio.config import DIOConfig, ablation_from_name
 from dio.lengths import OutputLengthModel
+from dio.quotas import QuotaManager, parse_clients
 from dio.scheduler import AdmissionError, Scheduler
 
 log = logging.getLogger("dio.gateway")
@@ -439,6 +440,7 @@ class DIOGateway:
             )
 
         self.lengths = OutputLengthModel()
+        self.quotas = QuotaManager(parse_clients(cfg.clients), cfg.max_inflight)
         self.app = self._build_app()
         self._client: Optional[httpx.AsyncClient] = None
         self._metrics_task = None
@@ -585,6 +587,19 @@ class DIOGateway:
                         }
                     },
                 )
+            held = None
+            if self.quotas.enabled and request.method == "POST" and _is_data_plane_path(path):
+                client = self.quotas.identify(_supplied_api_key(request))
+                if client is None:
+                    return _openai_error("a valid client API key is required", 401,
+                                         "invalid_request_error", "unauthorized")
+                ok, status, message, retry = self.quotas.acquire(client)
+                if not ok:
+                    resp = _openai_error(message, status, "rate_limit_error" if status == 429 else "server_error",
+                                         "rate_limit_exceeded" if status == 429 else "service_unavailable")
+                    resp.headers["Retry-After"] = str(retry)
+                    return resp
+                held = client
             # Refuse an oversized body from its declared length, before the JSON
             # is buffered and parsed. Real clients send Content-Length; a chunked
             # upload skips this check and is still caught by prompt_chars_cap.
@@ -606,8 +621,27 @@ class DIOGateway:
                     return _openai_error(
                         message, 413, "invalid_request_error", "request_too_large"
                     )
+                if held is not None:
+                    self.quotas.release(held)
                 return JSONResponse(status_code=413, content={"error": message})
-            return await call_next(request)
+            if held is None:
+                return await call_next(request)
+            try:
+                response = await call_next(request)
+            except BaseException:
+                self.quotas.release(held)
+                raise
+            inner = response.body_iterator
+
+            async def _release_when_done():
+                try:
+                    async for chunk in inner:
+                        yield chunk
+                finally:
+                    self.quotas.release(held)
+
+            response.body_iterator = _release_when_done()
+            return response
 
         @app.get("/healthz")
         @app.get("/health")
@@ -947,6 +981,10 @@ class DIOGateway:
             m = self.scheduler.metrics()["prediction"]
             samples = m.get("samples") or []
             return {**m, "samples": samples[-limit:]}
+
+        @app.get("/debug/clients")
+        async def clients_debug():
+            return self.quotas.snapshot()
 
         @app.get("/debug/lengths")
         async def lengths():

@@ -299,6 +299,14 @@ def load_config_file(
     if security.get("data_plane_auth") is not None:
         config_kwargs["data_plane_auth"] = bool(security["data_plane_auth"])
 
+    if data.get("clients"):
+        from dio.quotas import parse_clients
+
+        parse_clients(data["clients"])  # fail on a bad file now, not on the first request
+        config_kwargs["clients"] = list(data["clients"])
+    if server.get("max_inflight") is not None:
+        config_kwargs["max_inflight"] = max(0, int(server["max_inflight"]))
+
     # Tokenizer
     if sched.get("tokenizer"):
         config_kwargs["tokenizer_name"] = sched["tokenizer"]
