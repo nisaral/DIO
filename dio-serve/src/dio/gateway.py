@@ -38,13 +38,24 @@ from dio.backends import (
     tgi_generate_to_openai_chat,
 )
 from dio.config import DIOConfig, ablation_from_name
+from dio.lengths import OutputLengthModel
+from dio.quotas import QuotaManager, parse_clients
 from dio.scheduler import AdmissionError, Scheduler
 
 log = logging.getLogger("dio.gateway")
 
 # The caller's session header for the request being handled, if it sent one.
 _session_id: ContextVar[Optional[str]] = ContextVar("dio_session_id", default=None)
+# Backends picked so far for the request in flight; lets the failover wrapper skip them on retry.
+_attempted: ContextVar[Optional[List[str]]] = ContextVar("dio_attempted", default=None)
+_RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 
+
+
+def _note_attempt(worker_id: str) -> None:
+    tried = _attempted.get()
+    if tried is not None:
+        tried.append(worker_id)
 
 def _extract_prompt(body: Dict[str, Any]) -> str:
     if body.get("messages"):
@@ -390,6 +401,7 @@ class DIOGateway:
             affinity_ratio=cfg.affinity_ratio,
             explore_every=cfg.explore_every,
             affinity_cache_size=cfg.affinity_cache_size,
+            prefix_block_chars=cfg.prefix_block_chars,
             vram_soft_mb=cfg.vram_soft_limit_mb,
             vram_hard_mb=cfg.vram_hard_limit_mb,
             kv_cache_cost_ms=cfg.kv_cache_cost_ms,
@@ -427,6 +439,8 @@ class DIOGateway:
                 free_vram_mb=b.free_vram_mb,
             )
 
+        self.lengths = OutputLengthModel()
+        self.quotas = QuotaManager(parse_clients(cfg.clients), cfg.max_inflight)
         self.app = self._build_app()
         self._client: Optional[httpx.AsyncClient] = None
         self._metrics_task = None
@@ -573,6 +587,19 @@ class DIOGateway:
                         }
                     },
                 )
+            held = None
+            if self.quotas.enabled and request.method == "POST" and _is_data_plane_path(path):
+                client = self.quotas.identify(_supplied_api_key(request))
+                if client is None:
+                    return _openai_error("a valid client API key is required", 401,
+                                         "invalid_request_error", "unauthorized")
+                ok, status, message, retry = self.quotas.acquire(client)
+                if not ok:
+                    resp = _openai_error(message, status, "rate_limit_error" if status == 429 else "server_error",
+                                         "rate_limit_exceeded" if status == 429 else "service_unavailable")
+                    resp.headers["Retry-After"] = str(retry)
+                    return resp
+                held = client
             # Refuse an oversized body from its declared length, before the JSON
             # is buffered and parsed. Real clients send Content-Length; a chunked
             # upload skips this check and is still caught by prompt_chars_cap.
@@ -594,8 +621,27 @@ class DIOGateway:
                     return _openai_error(
                         message, 413, "invalid_request_error", "request_too_large"
                     )
+                if held is not None:
+                    self.quotas.release(held)
                 return JSONResponse(status_code=413, content={"error": message})
-            return await call_next(request)
+            if held is None:
+                return await call_next(request)
+            try:
+                response = await call_next(request)
+            except BaseException:
+                self.quotas.release(held)
+                raise
+            inner = response.body_iterator
+
+            async def _release_when_done():
+                try:
+                    async for chunk in inner:
+                        yield chunk
+                finally:
+                    self.quotas.release(held)
+
+            response.body_iterator = _release_when_done()
+            return response
 
         @app.get("/healthz")
         @app.get("/health")
@@ -667,8 +713,11 @@ class DIOGateway:
                     "model_not_found",
                 )
             if body.get("stream"):
-                return await self._proxy_stream(body, path="chat", tier=tier, allowed_backends=allowed)
-            return await self._proxy_json(body, path="chat", tier=tier, allowed_backends=allowed)
+                return await self._failover(
+                    lambda a: self._proxy_stream(body, path="chat", tier=tier, allowed_backends=a), allowed)
+            return await self._failover(
+                lambda a: self._proxy_json(body, path="chat", tier=tier, allowed_backends=a), allowed,
+                hedge=True)
 
         @app.api_route("/v1/completions", methods=["POST"])
         async def completions(body: Dict[str, Any] = Body(...)):
@@ -689,8 +738,11 @@ class DIOGateway:
                     "model_not_found",
                 )
             if body.get("stream"):
-                return await self._proxy_stream(body, path="completions", tier=tier, allowed_backends=allowed)
-            return await self._proxy_json(body, path="completions", tier=tier, allowed_backends=allowed)
+                return await self._failover(
+                    lambda a: self._proxy_stream(body, path="completions", tier=tier, allowed_backends=a), allowed)
+            return await self._failover(
+                lambda a: self._proxy_json(body, path="completions", tier=tier, allowed_backends=a), allowed,
+                hedge=True)
 
         @app.post("/v1/embeddings")
         async def embeddings(body: Dict[str, Any] = Body(...)):
@@ -932,6 +984,14 @@ class DIOGateway:
             samples = m.get("samples") or []
             return {**m, "samples": samples[-limit:]}
 
+        @app.get("/debug/clients")
+        async def clients_debug():
+            return self.quotas.snapshot()
+
+        @app.get("/debug/lengths")
+        async def lengths():
+            return {"enabled": self.config.learn_output_length, "models": self.lengths.snapshot()}
+
         @app.get("/debug/workers")
         async def workers():
             m = self.scheduler.metrics()
@@ -1025,12 +1085,102 @@ class DIOGateway:
 
         return app
 
+    def _hedge_budget_ok(self) -> bool:
+        a = self.scheduler.admission
+        return a.hedges < 0.1 * (a.admitted + 1) + 3
+
+    async def _race(self, call, allowed: Optional[List[str]], tried: List[str]):
+        """First attempt; if it is slow, race a duplicate on another backend and keep the first good answer."""
+        first = asyncio.ensure_future(call(allowed))
+        done, _ = await asyncio.wait({first}, timeout=self.config.hedge_after_ms / 1000.0)
+        if done or not self._hedge_budget_ok():
+            return await first
+        pool = allowed if allowed is not None else [b.id for b in self.pool.list()]
+        remaining = [b for b in pool if b not in tried]
+        if not remaining:
+            return await first
+        picked = len(tried)
+        second = asyncio.ensure_future(call(remaining))
+        self.scheduler.note_hedge()
+        pending = {first, second}
+        winner = None
+        try:
+            while pending and winner is None:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    if t.cancelled() or t.exception() is not None:
+                        continue
+                    r = t.result()
+                    sent = t is first or len(tried) > picked  # the duplicate really reached a backend
+                    if sent and getattr(r, "status_code", 200) < 400:
+                        winner = t
+                        break
+        finally:
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        if winner is not None:
+            if winner is second:
+                self.scheduler.note_hedge(won=True)
+            return winner.result()
+        return await first  # nothing good: report the original attempt (re-raises its error)
+
+    async def _failover(self, call, allowed: Optional[List[str]], hedge: bool = False):
+        """Run ``call(allowed_backends)``; on a pre-response failure retry on another backend.
+
+        Retries only when a backend was actually picked and failed (connection error, 429/502/503/504),
+        never for DIO's own admission rejections, and never for a stream that already began.
+        The last failure is returned if every candidate fails.
+        """
+        attempts = 1 + max(0, int(getattr(self.config, "max_retries", 0)))
+        tried: List[str] = []
+        token = _attempted.set(tried)
+        last: Any = None
+        try:
+            for attempt in range(attempts):
+                pool = allowed if allowed is not None else [b.id for b in self.pool.list()]
+                remaining = [b for b in pool if b not in tried]
+                if attempt > 0 and not remaining:
+                    break
+                before = len(tried)
+                try:
+                    if hedge and attempt == 0 and self.config.hedge_after_ms > 0:
+                        resp = await self._race(call, allowed, tried)
+                    else:
+                        resp = await call(remaining if attempt > 0 else allowed)
+                except HTTPException as e:
+                    if e.status_code != 502 or len(tried) == before:
+                        raise
+                    last = e
+                    self.scheduler.note_failover()
+                    continue
+                if len(tried) == before:
+                    # Nothing was picked (admission rejected). On a retry, report the real failure.
+                    if last is not None and attempt > 0:
+                        break
+                    return resp
+                if getattr(resp, "status_code", 200) not in _RETRYABLE_STATUS:
+                    return resp
+                last = resp
+                self.scheduler.note_failover()
+                log.warning("Backend %s failed with %s - retrying elsewhere", tried[-1], resp.status_code)
+            if isinstance(last, HTTPException):
+                raise last
+            return last
+        finally:
+            _attempted.reset(token)
+
     def _feature_tokens(self, prompt: str, body: Dict[str, Any]) -> int:
         """Routing feature = prompt + completion budget, clamped.
 
         Only the *model input* is clamped; the forwarded request is untouched.
         """
         tokens = self.token_counter.count(prompt, body)
+        if self.config.learn_output_length:
+            out_cap = int(body.get("max_tokens") or body.get("max_completion_tokens") or 64)
+            expected = self.lengths.predict(body.get("model") or "", max(1, out_cap))
+            if expected is not None:
+                tokens = self.token_counter.prompt_tokens(prompt) + expected
         cap = self.config.token_feature_cap
         return min(tokens, cap) if cap and cap > 0 else tokens
 
@@ -1272,6 +1422,7 @@ class DIOGateway:
                 headers={"Retry-After": str(e.retry_after_sec)},
             )
 
+        _note_attempt(worker_id)
         t0 = time.perf_counter()
         try:
             if path == "chat":
@@ -1293,6 +1444,10 @@ class DIOGateway:
                 resp = await self.pool.forward_completions(
                     client, worker_id, comp_body, self.config.request_timeout_s
                 )
+        except asyncio.CancelledError:
+            # The caller hung up, or a hedge lost the race: free the slot, record no sample.
+            self.scheduler.release(worker_id, decision)
+            raise
         except Exception as e:
             self.scheduler.release(worker_id, decision)
             log.exception("Backend %s failed", worker_id)
@@ -1322,6 +1477,8 @@ class DIOGateway:
                         prompt_tokens=self.token_counter.prompt_tokens(prompt),
                     )
             usage = data.get("usage") or {} if isinstance(data, dict) else {}
+            if resp.status_code < 400 and usage.get("completion_tokens"):
+                self.lengths.update(body.get("model") or "", int(usage["completion_tokens"]))
             if usage.get("total_tokens"):
                 reported_tokens = int(usage["total_tokens"])
             elif usage.get("completion_tokens"):
@@ -1426,6 +1583,7 @@ class DIOGateway:
                 headers={"Retry-After": retry_after},
             )
 
+        _note_attempt(worker_id)
         b = self.pool.get(worker_id)
         if b.api_style == "anthropic":
             # Anthropic Messages SSE has a different event schema than OpenAI chat chunks;

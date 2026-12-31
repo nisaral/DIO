@@ -100,6 +100,10 @@ class AdmissionStats:
     conformal_probes: int = 0
     conformal_updates: int = 0
     conformal_misses: int = 0
+    # Gateway-level resilience: retries on another backend, and hedged duplicates.
+    failovers: int = 0
+    hedges: int = 0
+    hedge_wins: int = 0
 
     def snapshot(self, slo_ms: float, admission_enabled: bool, **extra: Any) -> Dict[str, Any]:
         total = self.completed_total
@@ -126,6 +130,9 @@ class AdmissionStats:
             "would_reject_absolute": self.would_reject_absolute,
             "would_admit_absolute": self.would_admit_absolute,
             "absolute_vs_active_disagree": self.absolute_vs_active_disagree,
+            "failovers": self.failovers,
+            "hedges": self.hedges,
+            "hedge_wins": self.hedge_wins,
             "conformal_probes": self.conformal_probes,
             "conformal_updates": self.conformal_updates,
             "conformal_misses": self.conformal_misses,
@@ -587,6 +594,8 @@ class Scheduler:
         tier_mismatch_ms: float = 500.0,
         cache_bonus_ms: float = 200.0,
         affinity_ratio: float = 0.75,
+        prefix_block_chars: int = 0,
+        prefix_block_cache_size: int = 8192,
         explore_every: int = 50,
         vram_soft_mb: float = 4096.0,
         vram_hard_mb: float = 2400.0,
@@ -632,6 +641,11 @@ class Scheduler:
         self.tier_mismatch_ms = tier_mismatch_ms
         self.cache_bonus_ms = cache_bonus_ms
         self.affinity_ratio = max(0.0, float(affinity_ratio))
+        # Block-level prefix index (0 = off): which prompt blocks each backend saw recently.
+        self.prefix_block_chars = max(0, int(prefix_block_chars))
+        self.prefix_block_cache_size = max(16, int(prefix_block_cache_size))
+        self.block_index: Dict[str, "OrderedDict[int, None]"] = {}
+        self.block_hits = 0
         self.explore_every = max(0, int(explore_every))
         # worker_id -> value of admission.admitted when it was last chosen
         self._last_picked: Dict[str, int] = {}
@@ -835,6 +849,7 @@ class Scheduler:
             self.rls.pop(worker_id, None)
             self.ewma_e2e.pop(worker_id, None)
             self.ewma_samples.pop(worker_id, None)
+            self.block_index.pop(worker_id, None)
 
     def set_vram(self, worker_id: str, free_mb: float) -> None:
         with self._lock:
@@ -906,6 +921,43 @@ class Scheduler:
             "big",
         )
 
+    def _block_hashes(self, prompt: str) -> Optional[List[int]]:
+        """Chained hashes of the prompt's fixed-size blocks, so equal prefixes share leading hashes."""
+        size = self.prefix_block_chars
+        if size <= 0 or len(prompt) < size:
+            return None
+        out: List[int] = []
+        prev = b""
+        for i in range(0, len(prompt) - size + 1, size):
+            digest = hashlib.blake2b(prev + prompt[i:i + size].encode("utf-8", "replace"), digest_size=8).digest()
+            out.append(int.from_bytes(digest, "big"))
+            prev = digest
+        return out
+
+    def _block_match(self, worker_id: str, blocks: Optional[List[int]]) -> float:
+        """Share of the prompt's leading blocks this backend has seen (approximate prefix-cache hit)."""
+        if not blocks:
+            return 0.0
+        seen = self.block_index.get(worker_id)
+        if not seen:
+            return 0.0
+        n = 0
+        for h in blocks:
+            if h not in seen:
+                break
+            n += 1
+        return n / len(blocks)
+
+    def _remember_blocks(self, worker_id: str, blocks: Optional[List[int]]) -> None:
+        if not blocks:
+            return
+        seen = self.block_index.setdefault(worker_id, OrderedDict())
+        for h in blocks:
+            seen[h] = None
+            seen.move_to_end(h)
+        while len(seen) > self.prefix_block_cache_size:
+            seen.popitem(last=False)
+
     def _measured(self, tokens: int, use_rls: bool) -> List[Tuple[float, float]]:
         """(predicted ms, average ms) of the healthy engines that have answered something."""
         return [
@@ -970,6 +1022,7 @@ class Scheduler:
         prompt: str,
         use_rls: bool,
         pkey: Optional[int] = None,
+        blocks: Optional[List[int]] = None,
     ) -> Tuple[Optional[float], Optional[RoutingDecision], bool]:
         """Returns (score, breakdown, blocked).
 
@@ -1043,6 +1096,14 @@ class Scheduler:
                     measured = self._measured(tokens, use_rls)
                     fastest = min(measured)[0] if measured else exec_ms
                     cache_bonus = max(cache_bonus, self.affinity_ratio * fastest)
+                affinity_hit = True
+            frac = self._block_match(worker_id, blocks)
+            if frac > 0.0:
+                measured = self._measured(tokens, use_rls)
+                fastest = min(measured)[0] if measured else exec_ms
+                block_bonus = frac * max(self.cache_bonus_ms, self.affinity_ratio * fastest)
+                if block_bonus > cache_bonus:
+                    cache_bonus = block_bonus
                 affinity_hit = True
 
         # Affinity/prefix bonuses are savings, not free time: a cached prefix
@@ -1196,12 +1257,13 @@ class Scheduler:
             # One hash for the whole request (see _score).
             # A conversation key (dio.affinity) is hashed whole; a bare prompt by its prefix.
             pkey = self._prefix_hash(prompt) if affinity_key is None else self._key_hash(affinity_key)
+            blocks = None if self.ablation.disable_cache else self._block_hashes(prompt)
 
             # Single pass: _score is pure, so the ranking pass and the
             # admission pass share one evaluation per backend instead of two.
             for wid in ids:
                 score, dec, blocked = self._score(
-                    wid, self.predictors[wid], tokens, tier, prompt, use_rls, pkey
+                    wid, self.predictors[wid], tokens, tier, prompt, use_rls, pkey, blocks
                 )
                 if blocked or score is None or dec is None:
                     continue
@@ -1292,6 +1354,10 @@ class Scheduler:
 
             self._mark_admitted(self.predictors[best_id])
             self._last_picked[best_id] = self.admission.admitted
+            if blocks:
+                if self._block_match(best_id, blocks) > 0.0:
+                    self.block_hits += 1
+                self._remember_blocks(best_id, blocks)
             self.prefix_cache[pkey] = best_id
             self.prefix_cache.move_to_end(pkey)
             while len(self.prefix_cache) > self.affinity_cache_size:
@@ -1436,6 +1502,8 @@ class Scheduler:
                     "hit_rate": self.affinity_hits / aff_n if self.affinity_decisions else 0.0,
                     "evictions": self.affinity_evictions,
                     "cache_size": len(self.prefix_cache),
+                    "block_hits": self.block_hits,
+                    "blocks_indexed": sum(len(v) for v in self.block_index.values()),
                     "capacity": self.affinity_cache_size,
                 },
                 "admission": self.admission.snapshot(
@@ -1458,6 +1526,17 @@ class Scheduler:
                 },
             }
 
+    def note_hedge(self, won: bool = False) -> None:
+        with self._lock:
+            if won:
+                self.admission.hedge_wins += 1
+            else:
+                self.admission.hedges += 1
+
+    def note_failover(self) -> None:
+        with self._lock:
+            self.admission.failovers += 1
+
     def reset_stats(self) -> None:
         with self._lock:
             self.admission = AdmissionStats()
@@ -1467,5 +1546,7 @@ class Scheduler:
             self.affinity_hits = 0
             self.affinity_evictions = 0
             self.prefix_cache.clear()
+            self.block_index.clear()
+            self.block_hits = 0
             self._last_picked.clear()
             self._fail_streak.clear()

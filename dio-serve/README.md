@@ -80,6 +80,31 @@ Without a config file, nothing is rejected unless you pass `--slo-ms` or
 `--admission-mode`. In `conformal` mode, `DIO_CONFORMAL_ALPHA` (default `0.1`) is
 the target share of admitted requests that may miss the budget over the long run.
 
+### Retries, hedging and sharing
+
+All of these are off or harmless unless you set them.
+
+```yaml
+server:
+  max_retries: 1          # retry on another backend after a connection error or 429/502/503/504
+  max_inflight: 64        # with `clients:`, shed low-priority clients first as this fills
+
+scheduler:
+  hedge_after_ms: 0       # >0: race a duplicate on a second backend if the first is slow (non-streaming)
+  learn_output_length: false  # route on the completion length engines really report, not max_tokens
+  prefix_block_chars: 0   # >0: prefer the backend that already saw the longest shared prompt prefix
+
+clients:                  # per-client keys; clients send them as `Authorization: Bearer <key>`
+  - {name: ui,    key: change-me-1, priority: high}
+  - {name: batch, key: change-me-2, priority: low, max_concurrent: 2, requests_per_minute: 60}
+```
+
+- **Retries** only happen before any response bytes are sent, never for DIO's own rejections or client errors, and a stream that has started is not retried.
+- **Hedging** costs extra engine work (the loser is cancelled, but an engine may keep generating), so it is capped at about 10% extra requests. Use it when tail latency matters and you have spare capacity.
+- **`prefix_block_chars`** helps when several different long prompts are shared across conversations and each engine can only cache a few (see `benchmarks/sim_routing.py --shared-prefix`). With one shared prompt that every engine caches, it only concentrates traffic, so leave it off.
+- **Clients** are rate limited per key (`429` with `Retry-After`); `/debug/clients` shows usage and never shows keys.
+- New metrics: `dio_goodput_ratio`, `dio_requests_under_slo_total`, `dio_failovers_total`, `dio_hedges_total`, `dio_hedge_wins_total`.
+
 ### Multi-model routing
 
 List `models` per backend. A request goes only to backends serving that model;

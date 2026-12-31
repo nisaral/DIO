@@ -29,6 +29,7 @@ PREFILL_MS = 0.4  # per uncached prompt token, on a speed-1 engine
 DECODE_MS = 8.0  # per output token
 BATCH_PENALTY = 0.08  # extra time per additional request already running
 CACHE_SESSIONS = 16  # conversations an engine keeps cached
+SYSTEM_SLOTS = 2  # distinct shared system prompts an engine keeps cached (shared-prefix runs)
 
 SYSTEM = "You are a coding agent. Follow the repository rules. " * 40  # ~2,000 characters, shared
 
@@ -36,14 +37,23 @@ POLICIES = ("round-robin", "sticky", "least-loaded", "dio")
 
 
 class Engine:
-    def __init__(self, speed: float, slots: int) -> None:
+    def __init__(self, speed: float, slots: int, shared_prefix: bool = False) -> None:
         self.speed, self.slots = speed, slots
+        self.shared_prefix = shared_prefix  # does the engine reuse a cached shared system prompt?
+        self.systems: "OrderedDict[int, None]" = OrderedDict()  # shared prompts currently cached
         self.active = 0
         self.queue: deque = deque()
         self.cache: "OrderedDict[int, int]" = OrderedDict()  # session -> cached prompt tokens
 
-    def service_ms(self, session: int, prompt_tokens: int, out_tokens: int) -> float:
+    def service_ms(self, session: int, prompt_tokens: int, out_tokens: int, system: int = 0) -> float:
         cached = self.cache.pop(session, 0)
+        if self.shared_prefix:
+            if not cached and system in self.systems:
+                cached = len(SYSTEM) // 4  # a new conversation still reuses a cached shared system prompt
+            self.systems[system] = None
+            self.systems.move_to_end(system)
+            while len(self.systems) > SYSTEM_SLOTS:
+                self.systems.popitem(last=False)
         self.cache[session] = prompt_tokens + out_tokens
         while len(self.cache) > CACHE_SESSIONS:
             self.cache.popitem(last=False)
@@ -52,13 +62,15 @@ class Engine:
 
 
 def simulate(
-    policy: str, speeds, *, slots=4, sessions=12, turns=8, slow_factor=1.0, seed=0, **options
+    policy: str, speeds, *, slots=4, sessions=12, turns=8, slow_factor=1.0, seed=0, shared_prefix=False, prompts=1, **options
 ) -> dict:
     """One run. ``slow_factor`` > 1 slows the first engine after a third of the requests."""
     rng = random.Random(seed)
-    engines = {f"e{i}": Engine(s, slots) for i, s in enumerate(speeds)}
+    engines = {f"e{i}": Engine(s, slots, shared_prefix) for i, s in enumerate(speeds)}
     sched = None
-    if policy == "dio":
+    if policy in ("dio", "dio+blocks"):
+        if policy == "dio+blocks":
+            options = {"prefix_block_chars": 256, **options}
         sched = Scheduler(admission_off=True, use_engine_metrics=False, **options)
         for wid in engines:
             sched.register(wid)
@@ -69,7 +81,7 @@ def simulate(
     order = itertools.count()
     history = {
         s: [
-            {"role": "system", "content": SYSTEM},
+            {"role": "system", "content": SYSTEM if prompts == 1 else f"Agent {s % prompts} rules. " * 120},
             {"role": "user", "content": f"Task {seed}-{s}: fix the failing test."},
         ]
         for s in range(sessions)
@@ -83,7 +95,7 @@ def simulate(
     def start(wid: str, job: tuple, now: float) -> None:
         engine = engines[wid]
         session, prompt_tokens, out_tokens = job[0], job[1], job[2]
-        duration = engine.service_ms(session, prompt_tokens, out_tokens)
+        duration = engine.service_ms(session, prompt_tokens, out_tokens, session % prompts)
         engine.active += 1
         heapq.heappush(events, (now + duration, next(order), "done", (wid, job)))
 
@@ -161,10 +173,27 @@ def run(seeds: int = 10) -> dict:
     return table
 
 
+def run_shared_prefix(seeds: int = 10) -> dict:
+    """Many short conversations that share one system prompt: does a block-level prefix index help?"""
+    table = {}
+    for policy in ("round-robin", "least-loaded", "dio", "dio+blocks"):
+        runs = [simulate(policy, (1.0, 1.0, 1.0), sessions=40, turns=2, seed=s, shared_prefix=True, prompts=6)
+                for s in range(seeds)]
+        table[policy] = {k: statistics.fmean(r[k] for r in runs) for k in ("mean", "p95")}
+    return table
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seeds", type=int, default=10)
+    ap.add_argument("--shared-prefix", action="store_true",
+                    help="short conversations sharing one system prompt; compares dio with and without the block index")
     args = ap.parse_args()
+    if args.shared_prefix:
+        print(f"6 shared system prompts (engines cache 2), 40 conversations x 2 turns, 3 equal engines ({args.seeds} seeds)")
+        for policy, r in run_shared_prefix(args.seeds).items():
+            print(f"{policy:14} mean {r['mean']:8.0f} ms   p95 {r['p95']:8.0f} ms")
+        return
     table = run(args.seeds)
     print(f"mean / p95 latency in ms (engine switches per session), {args.seeds} seeds")
     print(f"{'scenario':24}{'load':7}" + "".join(f"{p:>24}" for p in POLICIES))

@@ -2,6 +2,19 @@
 
 All notable changes to DIO and `dio-serve` will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- Failover: a request that fails before any response bytes (connection error, 429/502/503/504) is retried on another backend (`server.max_retries`, default 1).
+- Hedged requests (`scheduler.hedge_after_ms`, off by default) for non-streaming calls, capped at about 10% extra traffic.
+- Per-client keys, rate limits and priority shedding (`clients:`, `server.max_inflight`), with `/debug/clients`.
+- Opt-in learned completion length (`scheduler.learn_output_length`) and block-level prefix index (`scheduler.prefix_block_chars`).
+- Prometheus: `dio_goodput_ratio`, `dio_requests_under_slo_total`, `dio_failovers_total`, `dio_hedges_total`, `dio_hedge_wins_total`.
+- `benchmarks/sim_routing.py --shared-prefix`.
+
+### Fixed
+- A request cancelled mid-flight (caller hung up) left its pending slot counted against the backend.
+
 ## [0.5.0]
 
 ### Breaking

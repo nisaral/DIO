@@ -249,6 +249,8 @@ def load_config_file(
         config_kwargs["affinity_ratio"] = float(sched["affinity_ratio"])
     if sched.get("explore_every") is not None:
         config_kwargs["explore_every"] = int(sched["explore_every"])
+    if sched.get("prefix_block_chars") is not None:
+        config_kwargs["prefix_block_chars"] = max(0, int(sched["prefix_block_chars"]))
     if sched.get("affinity_cache_size") is not None:
         config_kwargs["affinity_cache_size"] = int(sched["affinity_cache_size"])
     if sched.get("learner_robust") is not None:
@@ -267,6 +269,10 @@ def load_config_file(
         config_kwargs["admission_off"] = True
 
     # Engine metrics
+    if sched.get("hedge_after_ms") is not None:
+        config_kwargs["hedge_after_ms"] = max(0.0, float(sched["hedge_after_ms"]))
+    if sched.get("learn_output_length") is not None:
+        config_kwargs["learn_output_length"] = bool(sched["learn_output_length"])
     if sched.get("engine_metrics") is not None:
         config_kwargs["engine_metrics"] = bool(sched["engine_metrics"])
 
@@ -277,6 +283,8 @@ def load_config_file(
         config_kwargs["port"] = int(server["port"])
     if server.get("timeout") is not None:
         config_kwargs["request_timeout_s"] = float(server["timeout"])
+    if server.get("max_retries") is not None:
+        config_kwargs["max_retries"] = max(0, min(5, int(server["max_retries"])))
     if server.get("sse_keepalive_s") is not None:
         config_kwargs["sse_keepalive_s"] = float(server["sse_keepalive_s"])
     if server.get("body_size_cap_bytes") is not None:
@@ -292,6 +300,14 @@ def load_config_file(
         config_kwargs["protect_debug"] = bool(security["protect_debug"])
     if security.get("data_plane_auth") is not None:
         config_kwargs["data_plane_auth"] = bool(security["data_plane_auth"])
+
+    if data.get("clients"):
+        from dio.quotas import parse_clients
+
+        parse_clients(data["clients"])  # fail on a bad file now, not on the first request
+        config_kwargs["clients"] = list(data["clients"])
+    if server.get("max_inflight") is not None:
+        config_kwargs["max_inflight"] = max(0, int(server["max_inflight"]))
 
     # Tokenizer
     if sched.get("tokenizer"):

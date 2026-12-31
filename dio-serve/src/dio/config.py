@@ -62,6 +62,10 @@ class DIOConfig(BaseSettings):
     # and a busy gateway evicts prefixes before their next turn arrives (affinity
     # hit rate collapses); the default holds ~2048 concurrent sessions.
     affinity_cache_size: int = 2048
+    # Block-level prefix index: remember which backend saw each N-character prompt block and
+    # prefer the one holding the longest shared prefix (approximates an engine's prefix cache,
+    # also across different sessions that share a system prompt). 0 disables.
+    prefix_block_chars: int = 0
     vram_soft_limit_mb: float = 4096.0
     vram_hard_limit_mb: float = 2400.0
     batch_size: float = 8.0
@@ -108,6 +112,15 @@ class DIOConfig(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8085
     request_timeout_s: float = 300.0
+    # Extra attempts on a *different* backend when one fails before sending a response
+    # (connection error, 502/503/504, 429). Streams are retried only before the first byte.
+    max_retries: int = 1
+    # Hedged requests (non-streaming only): if a backend has not answered after this many ms,
+    # send a duplicate to another one and keep the first good answer. 0 = off. Capped at about
+    # 10% extra traffic.
+    hedge_after_ms: float = 0.0
+    # Route on the completion length engines actually report, not the max_tokens cap.
+    learn_output_length: bool = False
     # Interval (seconds) between SSE comment keep-alive frames (`: keep-alive\n\n`)
     # emitted while waiting for the first upstream byte on text/event-stream routes.
     # Keeps clients with short read timeouts alive during queue waits. 0 disables.
@@ -138,6 +151,10 @@ class DIOConfig(BaseSettings):
     # expose /debug/* on a public interface. Leaving this None keeps the historic
     # open-debug behavior (a loud warning is logged when binding non-loopback).
     api_key: Optional[str] = None
+    # Per-client keys, priorities and limits (see dio.quotas). Empty = off.
+    clients: list = []
+    # Gateway-wide in-flight cap used to shed low-priority clients first. 0 = off.
+    max_inflight: int = 0
     protect_debug: bool = True
     # When True (and api_key is set) the data plane -- /v1/* and /api/* -- also
     # requires the key. Off by default and deliberately so: DIO is a control
