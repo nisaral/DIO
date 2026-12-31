@@ -115,6 +115,10 @@ class DIOConfig(BaseSettings):
     # Extra attempts on a *different* backend when one fails before sending a response
     # (connection error, 502/503/504, 429). Streams are retried only before the first byte.
     max_retries: int = 1
+    # Hedged requests (non-streaming only): if a backend has not answered after this many ms,
+    # send a duplicate to another one and keep the first good answer. 0 = off. Capped at about
+    # 10% extra traffic.
+    hedge_after_ms: float = 0.0
     # Route on the completion length engines actually report, not the max_tokens cap.
     learn_output_length: bool = False
     # Interval (seconds) between SSE comment keep-alive frames (`: keep-alive\n\n`)

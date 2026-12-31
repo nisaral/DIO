@@ -55,3 +55,15 @@ def test_off_by_default_changes_nothing():
     s = make(0)
     route(s, SHARED + "x", "s0")
     assert s.metrics()["affinity"]["blocks_indexed"] == 0
+
+
+def test_shared_prefix_benchmark_runs():
+    import importlib.util
+    import pathlib
+
+    path = pathlib.Path(__file__).resolve().parents[1] / "benchmarks" / "sim_routing.py"
+    spec = importlib.util.spec_from_file_location("sim_routing", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    r = mod.simulate("dio+blocks", (1.0, 1.0), sessions=6, turns=2, seed=0, shared_prefix=True, prompts=3)
+    assert r["requests"] == 12 and r["mean"] > 0

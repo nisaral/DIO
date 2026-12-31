@@ -1526,6 +1526,13 @@ class Scheduler:
                 },
             }
 
+    def note_hedge(self, won: bool = False) -> None:
+        with self._lock:
+            if won:
+                self.admission.hedge_wins += 1
+            else:
+                self.admission.hedges += 1
+
     def note_failover(self) -> None:
         with self._lock:
             self.admission.failovers += 1

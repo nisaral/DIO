@@ -716,7 +716,8 @@ class DIOGateway:
                 return await self._failover(
                     lambda a: self._proxy_stream(body, path="chat", tier=tier, allowed_backends=a), allowed)
             return await self._failover(
-                lambda a: self._proxy_json(body, path="chat", tier=tier, allowed_backends=a), allowed)
+                lambda a: self._proxy_json(body, path="chat", tier=tier, allowed_backends=a), allowed,
+                hedge=True)
 
         @app.api_route("/v1/completions", methods=["POST"])
         async def completions(body: Dict[str, Any] = Body(...)):
@@ -740,7 +741,8 @@ class DIOGateway:
                 return await self._failover(
                     lambda a: self._proxy_stream(body, path="completions", tier=tier, allowed_backends=a), allowed)
             return await self._failover(
-                lambda a: self._proxy_json(body, path="completions", tier=tier, allowed_backends=a), allowed)
+                lambda a: self._proxy_json(body, path="completions", tier=tier, allowed_backends=a), allowed,
+                hedge=True)
 
         @app.post("/v1/embeddings")
         async def embeddings(body: Dict[str, Any] = Body(...)):
@@ -1083,7 +1085,47 @@ class DIOGateway:
 
         return app
 
-    async def _failover(self, call, allowed: Optional[List[str]]):
+    def _hedge_budget_ok(self) -> bool:
+        a = self.scheduler.admission
+        return a.hedges < 0.1 * (a.admitted + 1) + 3
+
+    async def _race(self, call, allowed: Optional[List[str]], tried: List[str]):
+        """First attempt; if it is slow, race a duplicate on another backend and keep the first good answer."""
+        first = asyncio.ensure_future(call(allowed))
+        done, _ = await asyncio.wait({first}, timeout=self.config.hedge_after_ms / 1000.0)
+        if done or not self._hedge_budget_ok():
+            return await first
+        pool = allowed if allowed is not None else [b.id for b in self.pool.list()]
+        remaining = [b for b in pool if b not in tried]
+        if not remaining:
+            return await first
+        picked = len(tried)
+        second = asyncio.ensure_future(call(remaining))
+        self.scheduler.note_hedge()
+        pending = {first, second}
+        winner = None
+        try:
+            while pending and winner is None:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    if t.cancelled() or t.exception() is not None:
+                        continue
+                    r = t.result()
+                    sent = t is first or len(tried) > picked  # the duplicate really reached a backend
+                    if sent and getattr(r, "status_code", 200) < 400:
+                        winner = t
+                        break
+        finally:
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        if winner is not None:
+            if winner is second:
+                self.scheduler.note_hedge(won=True)
+            return winner.result()
+        return await first  # nothing good: report the original attempt (re-raises its error)
+
+    async def _failover(self, call, allowed: Optional[List[str]], hedge: bool = False):
         """Run ``call(allowed_backends)``; on a pre-response failure retry on another backend.
 
         Retries only when a backend was actually picked and failed (connection error, 429/502/503/504),
@@ -1102,7 +1144,10 @@ class DIOGateway:
                     break
                 before = len(tried)
                 try:
-                    resp = await call(remaining if attempt > 0 else allowed)
+                    if hedge and attempt == 0 and self.config.hedge_after_ms > 0:
+                        resp = await self._race(call, allowed, tried)
+                    else:
+                        resp = await call(remaining if attempt > 0 else allowed)
                 except HTTPException as e:
                     if e.status_code != 502 or len(tried) == before:
                         raise
@@ -1399,6 +1444,10 @@ class DIOGateway:
                 resp = await self.pool.forward_completions(
                     client, worker_id, comp_body, self.config.request_timeout_s
                 )
+        except asyncio.CancelledError:
+            # The caller hung up, or a hedge lost the race: free the slot, record no sample.
+            self.scheduler.release(worker_id, decision)
+            raise
         except Exception as e:
             self.scheduler.release(worker_id, decision)
             log.exception("Backend %s failed", worker_id)

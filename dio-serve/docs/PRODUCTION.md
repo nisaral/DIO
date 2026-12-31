@@ -24,7 +24,8 @@ learners are safe, although early decisions can differ during warm-up.
   latency feedback.
 - Admission 503 responses include `Retry-After`; monitor them separately from
   backend failures.
-- Keep `/debug/*` private. DIO does not provide authentication or tenant quotas.
+- A connection error or a 429/502/503/504 before any response bytes is retried once on another backend (`max_retries`); see the README.
+- Keep `/debug/*` private. For several users, configure `clients:` (per-key rate limits and priorities); DIO is still not an identity provider.
 
 ### Model isolation
 

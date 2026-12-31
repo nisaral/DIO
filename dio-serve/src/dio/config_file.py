@@ -269,6 +269,8 @@ def load_config_file(
         config_kwargs["admission_off"] = True
 
     # Engine metrics
+    if sched.get("hedge_after_ms") is not None:
+        config_kwargs["hedge_after_ms"] = max(0.0, float(sched["hedge_after_ms"]))
     if sched.get("learn_output_length") is not None:
         config_kwargs["learn_output_length"] = bool(sched["learn_output_length"])
     if sched.get("engine_metrics") is not None:
