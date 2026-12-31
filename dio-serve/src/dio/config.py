@@ -111,6 +111,8 @@ class DIOConfig(BaseSettings):
     # Extra attempts on a *different* backend when one fails before sending a response
     # (connection error, 502/503/504, 429). Streams are retried only before the first byte.
     max_retries: int = 1
+    # Route on the completion length engines actually report, not the max_tokens cap.
+    learn_output_length: bool = False
     # Interval (seconds) between SSE comment keep-alive frames (`: keep-alive\n\n`)
     # emitted while waiting for the first upstream byte on text/event-stream routes.
     # Keeps clients with short read timeouts alive during queue waits. 0 disables.

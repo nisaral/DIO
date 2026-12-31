@@ -38,6 +38,7 @@ from dio.backends import (
     tgi_generate_to_openai_chat,
 )
 from dio.config import DIOConfig, ablation_from_name
+from dio.lengths import OutputLengthModel
 from dio.scheduler import AdmissionError, Scheduler
 
 log = logging.getLogger("dio.gateway")
@@ -436,6 +437,7 @@ class DIOGateway:
                 free_vram_mb=b.free_vram_mb,
             )
 
+        self.lengths = OutputLengthModel()
         self.app = self._build_app()
         self._client: Optional[httpx.AsyncClient] = None
         self._metrics_task = None
@@ -945,6 +947,10 @@ class DIOGateway:
             samples = m.get("samples") or []
             return {**m, "samples": samples[-limit:]}
 
+        @app.get("/debug/lengths")
+        async def lengths():
+            return {"enabled": self.config.learn_output_length, "models": self.lengths.snapshot()}
+
         @app.get("/debug/workers")
         async def workers():
             m = self.scheduler.metrics()
@@ -1086,6 +1092,11 @@ class DIOGateway:
         Only the *model input* is clamped; the forwarded request is untouched.
         """
         tokens = self.token_counter.count(prompt, body)
+        if self.config.learn_output_length:
+            out_cap = int(body.get("max_tokens") or body.get("max_completion_tokens") or 64)
+            expected = self.lengths.predict(body.get("model") or "", max(1, out_cap))
+            if expected is not None:
+                tokens = self.token_counter.prompt_tokens(prompt) + expected
         cap = self.config.token_feature_cap
         return min(tokens, cap) if cap and cap > 0 else tokens
 
@@ -1378,6 +1389,8 @@ class DIOGateway:
                         prompt_tokens=self.token_counter.prompt_tokens(prompt),
                     )
             usage = data.get("usage") or {} if isinstance(data, dict) else {}
+            if resp.status_code < 400 and usage.get("completion_tokens"):
+                self.lengths.update(body.get("model") or "", int(usage["completion_tokens"]))
             if usage.get("total_tokens"):
                 reported_tokens = int(usage["total_tokens"])
             elif usage.get("completion_tokens"):

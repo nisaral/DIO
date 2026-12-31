@@ -267,6 +267,8 @@ def load_config_file(
         config_kwargs["admission_off"] = True
 
     # Engine metrics
+    if sched.get("learn_output_length") is not None:
+        config_kwargs["learn_output_length"] = bool(sched["learn_output_length"])
     if sched.get("engine_metrics") is not None:
         config_kwargs["engine_metrics"] = bool(sched["engine_metrics"])
 
